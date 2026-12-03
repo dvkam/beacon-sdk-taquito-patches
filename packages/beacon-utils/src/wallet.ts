@@ -8,4 +8,4 @@ export {
   packMessageText,
   inspectSignPayload,
   type SignPayloadInspection
-} from './utils/sign-payload'
+} from './utils/sign-payload-inspection'
