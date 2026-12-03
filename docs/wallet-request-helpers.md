@@ -120,6 +120,16 @@ with an optional `0x` prefix, and returns lowercase `normalizedHex` on success.
 It does not guess whether RAW text should be encoded as UTF-8. Inputs are capped
 at 1 MiB of encoded bytes.
 
+When you pass a signing type, the payload first goes through
+`assertSignPayloadConsistent` from the root entrypoint. `WalletClient` runs the
+same check on every incoming sign request and answers a failed one with an error
+before your handler sees it. So the preview never reports a request as valid
+that the client rejects. For example, a RAW payload that starts with the `03`
+operation watermark is invalid, and the result's `reason` is the check's error
+message. That check logs a console warning for a RAW payload that starts with a
+consensus watermark, so the preview logs it too. The preview adds its own limits
+on top: hex only, the size cap, and canonical Micheline.
+
 Packed Micheline also has a conservative decoder-work support limit. Before the
 codec runs, a structural scan checks all wire tags and lengths, limits nesting to
 64, and allows 4,194,304 work units. Each node costs 16 units plus its encoded
@@ -153,8 +163,9 @@ The decoded string is available as `decodedText`.
 
 An `operation` result has `validation: 'watermark_only'`: it checks the `03`
 prefix and presence of following bytes. It does not parse a branch, operation
-contents, a signature or their protocol validity. A RAW request can also expose
-this operation hint. Other RAW bytes have `kind: 'raw_bytes'` and
+contents, a signature or their protocol validity. Without a signing type, a `03`
+prefix gives the same hint. A RAW request never gets it, because a RAW payload
+with that watermark is invalid. Other RAW bytes have `kind: 'raw_bytes'` and
 `validation: 'hex'`. A malformed `05` payload can remain raw bytes only when RAW
 was explicitly requested; an explicit MICHELINE request rejects it.
 
@@ -169,6 +180,10 @@ unsupported by the codec even when they fit the preview's work budget.
 
 The helpers have a separate public entrypoint so applications that use only
 the existing utility, SDK, dApp or wallet-client entrypoints do not load the codec.
+`assertSignPayloadConsistent` and `SignPayloadConsistencyError` stay in the root
+entrypoint because they need no codec, and `@ecadlabs/beacon-wallet` and
+`@ecadlabs/beacon-dapp` use them. The preview code lives in its own module that
+only `@ecadlabs/beacon-utils/wallet` loads.
 Applications opting into the helpers include the codec in that module's bundle.
 The packed browser test exercises this entrypoint independently of the default
 SDK bundle.

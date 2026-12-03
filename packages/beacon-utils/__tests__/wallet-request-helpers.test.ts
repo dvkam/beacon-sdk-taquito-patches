@@ -3,6 +3,7 @@ import tz5 from '../../../test-fixtures/tz5-account.json'
 import { SigningType } from '@ecadlabs/beacon-types'
 import { packDataBytes } from '@taquito/michel-codec'
 import { managerOperations as operations } from './type-fixtures/manager-operations'
+import { assertSignPayloadConsistent, SignPayloadConsistencyError } from '../src/index'
 import {
   packMessageText,
   inspectSignPayload,
@@ -403,10 +404,10 @@ describe('signing payload inspection', () => {
     expect(
       inspectSignPayload(packMessageText('Tezos Signed Message: hello'), SigningType.RAW)
     ).toMatchObject({ valid: true, kind: 'signed_message_text' })
-    expect(inspectSignPayload('0300', SigningType.RAW)).toMatchObject({
-      valid: true,
-      kind: 'operation',
-      validation: 'watermark_only'
+    expect(inspectSignPayload('0300', SigningType.RAW)).toEqual({
+      valid: false,
+      reason:
+        'Refusing "raw" sign payload starting with Tezos operation watermark "03". Use signing type "operation" instead.'
     })
     expect(inspectSignPayload('05ff', SigningType.RAW)).toMatchObject({
       valid: true,
@@ -480,6 +481,33 @@ describe('signing payload inspection', () => {
       normalizedHex: '03',
       kind: 'raw_bytes',
       validation: 'hex'
+    })
+  })
+
+  it.each([
+    ['raw', '0300'],
+    ['raw', '0x03abcd'],
+    ['raw', ''],
+    ['operation', '05abcd'],
+    ['operation', '03abc'],
+    ['operation', '0x03zz'],
+    ['micheline', '0300'],
+    ['micheline', '050'],
+    ['micheline', ''],
+    ['unknown', '050007']
+  ])('rejects a %s request that the wallet client rejects (%j)', (signingType, payload) => {
+    expect(() => assertSignPayloadConsistent(signingType, payload)).toThrow(
+      SignPayloadConsistencyError
+    )
+    expect(inspectSignPayload(payload, signingType as SigningType)).toMatchObject({
+      valid: false
+    })
+  })
+
+  it('reports the wallet client error message for an unsupported signing type', () => {
+    expect(inspectSignPayload('050007', 'unknown' as SigningType)).toEqual({
+      valid: false,
+      reason: 'Unsupported signing type "unknown". Expected "raw", "operation", or "micheline".'
     })
   })
 })

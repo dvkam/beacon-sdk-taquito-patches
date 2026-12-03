@@ -1,6 +1,7 @@
 import { SigningType } from '@ecadlabs/beacon-types'
 import { packDataBytes, unpackDataBytes } from '@taquito/michel-codec'
 import { assertMichelineBudget } from './micheline-budget'
+import { assertSignPayloadConsistent, SignPayloadConsistencyError } from './sign-payload'
 
 export type SignPayloadInspection =
   | { valid: false; reason: string }
@@ -94,7 +95,11 @@ const inspectMicheline = (normalizedHex: string): SignPayloadInspection => {
 
 /**
  * Inspect hex signing bytes without changing requests or inferring RAW text encoding.
- * A successful operation result validates its 03 watermark only, not forged operation contents.
+ *
+ * With a signing type, the payload must first pass `assertSignPayloadConsistent`, the
+ * check `WalletClient` applies to every incoming sign request. A request that check
+ * rejects is never reported as valid here. A successful operation result validates
+ * its 03 watermark only, not forged operation contents.
  */
 export const inspectSignPayload = (
   payload: string,
@@ -106,6 +111,16 @@ export const inspectSignPayload = (
   if (payload.length > MAX_PAYLOAD_BYTES * 2 + 2) {
     return { valid: false, reason: 'Signing payload exceeds 1 MiB' }
   }
+  if (signingType !== undefined) {
+    try {
+      assertSignPayloadConsistent(signingType, payload)
+    } catch (error) {
+      if (error instanceof SignPayloadConsistencyError) {
+        return { valid: false, reason: error.message }
+      }
+      throw error
+    }
+  }
   const normalizedHex = (
     payload.startsWith('0x') || payload.startsWith('0X') ? payload.slice(2) : payload
   ).toLowerCase()
@@ -115,19 +130,16 @@ export const inspectSignPayload = (
   if (normalizedHex.length / 2 > MAX_PAYLOAD_BYTES) {
     return { valid: false, reason: 'Signing payload exceeds 1 MiB' }
   }
-  if (signingType !== undefined && !Object.values(SigningType).includes(signingType)) {
-    return { valid: false, reason: 'Unsupported signing type' }
-  }
   if (signingType === SigningType.MICHELINE) {
-    return normalizedHex.startsWith('05')
-      ? inspectMicheline(normalizedHex)
-      : { valid: false, reason: 'Micheline payload requires 05 prefix' }
+    return inspectMicheline(normalizedHex)
   }
+  // Without a signing type, a 03 prefix is only a hint. RAW requests with a 03 watermark
+  // were rejected above.
   if (
     signingType === SigningType.OPERATION ||
     (normalizedHex.startsWith('03') && normalizedHex.length > 2)
   ) {
-    return normalizedHex.startsWith('03') && normalizedHex.length > 2
+    return normalizedHex.length > 2
       ? { valid: true, normalizedHex, kind: 'operation', validation: 'watermark_only' }
       : { valid: false, reason: 'Operation payload requires 03 watermark and payload bytes' }
   }

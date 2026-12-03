@@ -21,6 +21,7 @@ test('public wallet helpers inspect and sanitize installed package values', asyn
   const text = 'Tezos Signed Message: installed consumer é'
   assert.equal(inspectSignPayload(packMessageText(text), SigningType.RAW).decodedText, text)
   assert.equal(inspectSignPayload('0505090306', SigningType.MICHELINE).valid, true)
+  assert.equal(inspectSignPayload('0300', SigningType.RAW).valid, false)
   assert.deepEqual(
     sanitizePartialTezosOperations([
       { kind: 'transaction', source: 'spoof', amount: '1', destination: 'tz1destination' }
