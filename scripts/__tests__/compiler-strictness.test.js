@@ -10,7 +10,7 @@ const root = path.resolve(__dirname, '../..')
 const configName = /^tsconfig.*\.json$/
 // Packages whose sources and tests check indexed reads (#210). The option moves
 // to the root tsconfig once every package is listed.
-const uncheckedIndexPackages = ['beacon-core']
+const uncheckedIndexPackages = ['beacon-core', 'beacon-transport-matrix']
 
 // Every project that emits or typechecks repository TypeScript.
 function projects() {
