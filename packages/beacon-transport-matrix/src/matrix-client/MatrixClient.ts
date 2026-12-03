@@ -3,6 +3,7 @@ import { Logger } from '@ecadlabs/beacon-core'
 import { ExposedPromise } from '@ecadlabs/beacon-utils'
 import { MatrixClientStore } from './MatrixClientStore'
 import { MatrixHttpClient } from './MatrixHttpClient'
+import { MatrixRequestError } from './MatrixRequestError'
 import { MatrixRoom, MatrixRoomStatus } from './models/MatrixRoom'
 import { MatrixMessageType } from './models/MatrixMessage'
 import { MatrixRoomService } from './services/MatrixRoomService'
@@ -28,6 +29,42 @@ interface MatrixLoginConfig {
 const IMMEDIATE_POLLING_RETRIES = 3
 const RETRY_INTERVAL = 5000
 const MIN_WAKE_SYNC_AGE_MS = 1000
+// A locked account keeps its session; polling detects when the lock is lifted.
+const LOCKED_RETRY_INTERVAL = 30_000
+const MAX_LOCKED_RETRY_INTERVAL = 300_000
+
+const errcodeOf = (error: unknown): unknown => (error as { errcode?: unknown } | undefined)?.errcode
+
+const isRateLimited = (error: unknown): boolean =>
+  errcodeOf(error) === 'M_LIMIT_EXCEEDED' ||
+  (error instanceof MatrixRequestError && error.status === 429)
+
+const syncFailureReason = (error: unknown, retries: number): MatrixDegradedReason | undefined => {
+  if (errcodeOf(error) === 'M_USER_LOCKED') {
+    return 'account_locked'
+  }
+  if (isRateLimited(error)) {
+    return 'rate_limited'
+  }
+
+  return retries >= IMMEDIATE_POLLING_RETRIES ? 'sync_failing' : undefined
+}
+
+const syncRetryDelay = (error: unknown, retries: number, interval: number): number => {
+  if (errcodeOf(error) === 'M_USER_LOCKED') {
+    return Math.min(
+      LOCKED_RETRY_INTERVAL * 2 ** Math.max(0, retries - 1),
+      MAX_LOCKED_RETRY_INTERVAL
+    )
+  }
+  if (isRateLimited(error)) {
+    const advised = error instanceof MatrixRequestError ? (error.retryAfterMs ?? 0) : 0
+
+    return Math.max(advised, RETRY_INTERVAL)
+  }
+
+  return retries >= IMMEDIATE_POLLING_RETRIES ? RETRY_INTERVAL + interval : interval
+}
 
 interface ActiveSyncAttempt {
   controller: AbortController
@@ -38,8 +75,13 @@ interface ActiveSyncAttempt {
 
 const WAKE_REFRESH_SENTINEL = Symbol('MatrixWakeRefresh')
 
+export type MatrixDegradedReason =
+  'sync_failing' | 'rate_limited' | 'account_locked' | 'account_suspended'
+
 export type MatrixHealthTransition =
-  { health: 'degraded'; reason: 'sync_failing' } | { health: 'ok' } | { reason: 'token_renewed' }
+  | { health: 'degraded'; reason: MatrixDegradedReason }
+  | { health: 'ok' }
+  | { reason: 'token_renewed' }
 
 /**
  * The matrix client used to connect to the matrix network
@@ -54,6 +96,7 @@ export class MatrixClient {
   private _isReady: ExposedPromise<void> = this.createReadiness()
   private txnIdLock: Promise<void> = Promise.resolve()
   private healthListener?: (event: MatrixHealthTransition) => void | Promise<void>
+  private degradedReason: MatrixDegradedReason | undefined
 
   public onHealthTransition(
     listener: (event: MatrixHealthTransition) => void | Promise<void>
@@ -141,6 +184,7 @@ export class MatrixClient {
     this.abortActiveSync()
     const session = ++this.session
     this.isActive = true
+    this.degradedReason = undefined
     this.registerWakeListeners()
     if (this._isReady.isSettled()) {
       this._isReady = this.createReadiness()
@@ -180,7 +224,6 @@ export class MatrixClient {
       }
 
       const initialize = async (): Promise<void> => {
-        let degraded = false
         await login()
         if (!isCurrent()) {
           return
@@ -212,9 +255,13 @@ export class MatrixClient {
               }
               ready.resolve()
               resolve()
-            } else if (wasSettled && degraded) {
-              degraded = false
-              await this.healthListener?.({ health: 'ok' })
+            } else if (
+              wasSettled &&
+              this.degradedReason !== undefined &&
+              // Suspended accounts can still sync; a later send or join clears this one.
+              this.degradedReason !== 'account_suspended'
+            ) {
+              await this.reportHealth(undefined)
             }
           },
           async (error) => {
@@ -231,9 +278,9 @@ export class MatrixClient {
             if (!isCurrent()) {
               return
             }
-            if (wasSettled && !degraded && nextRetries >= IMMEDIATE_POLLING_RETRIES) {
-              degraded = true
-              await this.healthListener?.({ health: 'degraded', reason: 'sync_failing' })
+            const reason = syncFailureReason(error, nextRetries)
+            if (wasSettled && reason !== undefined) {
+              await this.reportHealth(reason)
             }
           }
         ).catch(rejectWithCancel)
@@ -328,16 +375,18 @@ export class MatrixClient {
   public async createTrustedPrivateRoom(...members: string[]): Promise<string> {
     await this.isConnected()
 
-    return this.requiresAuthorization('createRoom', async (accessToken) => {
-      const response = await this.roomService.createRoom(accessToken, {
-        room_version: '5',
-        invite: members,
-        preset: 'public_chat',
-        is_direct: true
-      })
+    return this.trackSuspension(
+      this.requiresAuthorization('createRoom', async (accessToken) => {
+        const response = await this.roomService.createRoom(accessToken, {
+          room_version: '5',
+          invite: members,
+          preset: 'public_chat',
+          is_direct: true
+        })
 
-      return response.room_id
-    })
+        return response.room_id
+      })
+    )
   }
 
   /**
@@ -370,13 +419,15 @@ export class MatrixClient {
   public async joinRooms(...roomsOrIds: string[] | MatrixRoom[]): Promise<void> {
     await this.isConnected()
 
-    await this.requiresAuthorization('join', (accessToken) =>
-      Promise.all(
-        roomsOrIds.map((roomOrId) => {
-          const room = this.store.getRoom(roomOrId)
+    await this.trackSuspension(
+      this.requiresAuthorization('join', (accessToken) =>
+        Promise.all(
+          roomsOrIds.map((roomOrId) => {
+            const room = this.store.getRoom(roomOrId)
 
-          return this.roomService.joinRoom(accessToken, room)
-        })
+            return this.roomService.joinRoom(accessToken, room)
+          })
+        )
       )
     )
   }
@@ -390,24 +441,26 @@ export class MatrixClient {
   public async sendTextMessage(roomId: string, message: string): Promise<void> {
     await this.isConnected()
 
-    await this.requiresAuthorization('send', async (accessToken) => {
-      const txnId = await this.createTxnId()
+    await this.trackSuspension(
+      this.requiresAuthorization('send', async (accessToken) => {
+        const txnId = await this.createTxnId()
 
-      // Stop may run while the transaction ID is being persisted.
-      if (!this.isActive) {
-        throw new DOMException('Matrix client stopped', 'AbortError')
-      }
+        // Stop may run while the transaction ID is being persisted.
+        if (!this.isActive) {
+          throw new DOMException('Matrix client stopped', 'AbortError')
+        }
 
-      return this.eventService.sendMessage(
-        accessToken,
-        roomId,
-        {
-          msgtype: MatrixMessageType.TEXT,
-          body: message
-        },
-        txnId
-      )
-    })
+        return this.eventService.sendMessage(
+          accessToken,
+          roomId,
+          {
+            msgtype: MatrixMessageType.TEXT,
+            body: message
+          },
+          txnId
+        )
+      })
+    )
   }
 
   private createReadiness(): ExposedPromise<void> {
@@ -498,7 +551,7 @@ export class MatrixClient {
   ): Promise<void> {
     // Stop clears the owned retry and wakes this loop without reporting an error.
     while (this.isActive && session === this.session) {
-      let syncingRetries = 0
+      let retryDelay = interval
       try {
         const response = await this.syncWithRenewal(session, isStartupSettled, renewAuthorization)
         if (!response) {
@@ -515,7 +568,8 @@ export class MatrixClient {
           continue
         }
         await onSyncError(error)
-        syncingRetries = this.store.get('pollingRetries')
+        const syncingRetries = this.store.get('pollingRetries')
+        retryDelay = syncRetryDelay(error, syncingRetries, interval)
         if (this.isActive && session === this.session) {
           logger.log(`Retry syncing... ${syncingRetries} retries so far`)
         }
@@ -523,7 +577,7 @@ export class MatrixClient {
       if (!this.isActive || session !== this.session) {
         return
       }
-      await this.waitForNextPoll(interval, syncingRetries)
+      await this.waitForNextPoll(retryDelay)
     }
   }
 
@@ -552,19 +606,48 @@ export class MatrixClient {
     }
   }
 
-  private async waitForNextPoll(interval: number, syncingRetries: number): Promise<void> {
+  private async waitForNextPoll(delayMs: number): Promise<void> {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(
-        () => {
-          if (this.pollingRetry?.timer === timer) {
-            this.pollingRetry = undefined
-          }
-          resolve()
-        },
-        syncingRetries >= IMMEDIATE_POLLING_RETRIES ? RETRY_INTERVAL + interval : interval
-      )
+      const timer = setTimeout(() => {
+        if (this.pollingRetry?.timer === timer) {
+          this.pollingRetry = undefined
+        }
+        resolve()
+      }, delayMs)
       this.pollingRetry = { timer, complete: resolve }
     })
+  }
+
+  private async reportHealth(reason: MatrixDegradedReason | undefined): Promise<void> {
+    if (reason === this.degradedReason) {
+      return
+    }
+    this.degradedReason = reason
+    await this.healthListener?.(
+      reason === undefined ? { health: 'ok' } : { health: 'degraded', reason }
+    )
+  }
+
+  /**
+   * Report a suspended account, and its end, from requests that a suspension forbids.
+   */
+  private async trackSuspension<T>(request: Promise<T>): Promise<T> {
+    const reportHealth = (reason: MatrixDegradedReason | undefined): Promise<void> =>
+      this.reportHealth(reason).catch((error) => logger.warn('reportHealth', error))
+    let result: T
+    try {
+      result = await request
+    } catch (error) {
+      if (errcodeOf(error) === 'M_USER_SUSPENDED') {
+        await reportHealth('account_suspended')
+      }
+      throw error
+    }
+    if (this.degradedReason === 'account_suspended') {
+      await reportHealth(undefined)
+    }
+
+    return result
   }
 
   /**
