@@ -157,6 +157,7 @@ export class MatrixHttpClient {
     signal.addEventListener('abort', () => clearTimeout(timeoutTimer), { once: true })
 
     try {
+      const deadline = Date.now() + timeoutMs
       for (let attempt = 0; ; attempt++) {
         let response: Response
         try {
@@ -185,7 +186,8 @@ export class MatrixHttpClient {
           readRetryAfterMs(response, payload)
         )
         const delay = rateLimitDelay(failure, attempt)
-        if (delay === undefined) {
+        // A wait that would outlast the request timeout reports the 429, not a timeout.
+        if (delay === undefined || Date.now() + delay >= deadline) {
           logger.error('send', String(response.status), response.statusText, payload)
           throw failure
         }

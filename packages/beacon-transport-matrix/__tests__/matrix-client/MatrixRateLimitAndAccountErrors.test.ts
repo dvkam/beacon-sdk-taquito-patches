@@ -105,6 +105,23 @@ describe('Matrix rate limits and account errors (#261)', () => {
       expect(fetchMock).toHaveBeenCalledTimes(4)
     })
 
+    it('reports the rate limit instead of a timeout when the next wait would outlast the request', async () => {
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async () =>
+          rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 10_000 })
+        )
+      const client = new MatrixHttpClient('https://matrix.example')
+
+      const outcome = client
+        .post<MatrixRoomJoinResponse>('/rooms/!room/join', {})
+        .catch((reason: unknown) => reason)
+      await vi.advanceTimersByTimeAsync(30_000)
+
+      await expect(outcome).resolves.toMatchObject({ status: 429, retryAfterMs: 10_000 })
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
     it('stops waiting when the client cancels its requests', async () => {
       const fetchMock = vi
         .spyOn(globalThis, 'fetch')
@@ -194,23 +211,35 @@ describe('Matrix rate limits and account errors (#261)', () => {
       Response.json({ errcode: 'M_USER_LOCKED', soft_logout: true }, { status: 401 })
 
     it('keeps the session while the account is locked and polls with a slow backoff', async () => {
-      const { client, health, count } = createRelay([syncOk('s1'), locked, locked, syncOk('s2')])
+      const serverError = (): Response => Response.json({}, { status: 502 })
+      const { client, health, count } = createRelay([
+        syncOk('s1'),
+        serverError,
+        locked,
+        locked,
+        syncOk('s2')
+      ])
       try {
         await client.start(user)
         await vi.advanceTimersByTimeAsync(0)
-        expect(count('sync')).toBe(2)
+        // The retry after the 502 has no delay; the next tick sends the locked sync.
+        await vi.advanceTimersByTimeAsync(1)
+        expect(count('sync')).toBe(3)
         expect(health).toEqual([{ health: 'degraded', reason: 'account_locked' }])
 
+        // An earlier failure of another kind does not lengthen the first wait,
+        // and regaining focus does not cut it short.
+        window.dispatchEvent(new Event('focus'))
         await vi.advanceTimersByTimeAsync(29_999)
-        expect(count('sync')).toBe(2)
-        await vi.advanceTimersByTimeAsync(1)
         expect(count('sync')).toBe(3)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(count('sync')).toBe(4)
 
         await vi.advanceTimersByTimeAsync(59_999)
-        expect(count('sync')).toBe(3)
+        expect(count('sync')).toBe(4)
         await vi.advanceTimersByTimeAsync(1)
 
-        expect(count('sync')).toBe(4)
+        expect(count('sync')).toBe(5)
         expect(count('login')).toBe(1)
         expect(health).toEqual([{ health: 'degraded', reason: 'account_locked' }, { health: 'ok' }])
       } finally {
@@ -246,29 +275,31 @@ describe('Matrix rate limits and account errors (#261)', () => {
         resolveSync = resolve
       })
       const { client, health } = createRelay(
-        [syncOk('s1'), () => pendingSync],
+        [syncOk('s1'), () => pendingSync, syncOk('s3')],
         [() => Response.json({ errcode: 'M_USER_SUSPENDED' }, { status: 403 })]
       )
+      const suspended = { health: 'degraded', reason: 'account_suspended' }
+      const rateLimitedHealth = { health: 'degraded', reason: 'rate_limited' }
       try {
         await client.start(user)
+        await vi.advanceTimersByTimeAsync(0)
 
         const error = await client
           .sendTextMessage('!room:relay', 'hello')
           .catch((reason: unknown) => reason)
         expect(error).toBeInstanceOf(MatrixRequestError)
         expect(error).toMatchObject({ status: 403, errcode: 'M_USER_SUSPENDED' })
-        expect(health).toEqual([{ health: 'degraded', reason: 'account_suspended' }])
+        expect(health).toEqual([suspended])
 
-        // Suspended accounts can still sync, so a sync says nothing about the suspension.
-        resolveSync(Response.json({ next_batch: 's2', rooms: {} }))
+        // A sync problem takes precedence; once sync recovers, the suspension still shows.
+        resolveSync(rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 60_000 }))
         await flushMicrotasks()
-        expect(health).toEqual([{ health: 'degraded', reason: 'account_suspended' }])
+        expect(health).toEqual([suspended, rateLimitedHealth])
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(health).toEqual([suspended, rateLimitedHealth, suspended])
 
         await client.sendTextMessage('!room:relay', 'hello again')
-        expect(health).toEqual([
-          { health: 'degraded', reason: 'account_suspended' },
-          { health: 'ok' }
-        ])
+        expect(health).toEqual([suspended, rateLimitedHealth, suspended, { health: 'ok' }])
       } finally {
         await client.stop()
       }
