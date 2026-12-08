@@ -8,15 +8,15 @@ English (`en`) serves as the canonical source of truth. Other built-in locales m
 
 All built-in locale files live in [`packages/beacon-types/src/i18n/locales/`](packages/beacon-types/src/i18n/locales/):
 
-| Code | Language | Native Name | Direction | Formality / Tone     | File                                           |
-| ---- | -------- | ----------- | --------- | -------------------- | ---------------------------------------------- |
-| `en` | English  | English     | `ltr`     | Neutral              | `packages/beacon-types/src/i18n/locales/en.ts` |
-| `fr` | French   | Français    | `ltr`     | Formal (`vous`)      | `packages/beacon-types/src/i18n/locales/fr.ts` |
-| `es` | Spanish  | Español     | `ltr`     | Informal (`tú`)      | `packages/beacon-types/src/i18n/locales/es.ts` |
-| `de` | German   | Deutsch     | `ltr`     | Informal (`du`)      | `packages/beacon-types/src/i18n/locales/de.ts` |
-| `ja` | Japanese | 日本語      | `ltr`     | Polite (`です/ます`) | `packages/beacon-types/src/i18n/locales/ja.ts` |
-| `ar` | Arabic   | العربية     | `rtl`     | Modern Standard      | `packages/beacon-types/src/i18n/locales/ar.ts` |
-| `pl` | Polish   | Polski      | `ltr`     | Informal (`ty`)      | `packages/beacon-types/src/i18n/locales/pl.ts` |
+| Code | Formality / Tone     |
+| ---- | -------------------- |
+| `en` | Neutral              |
+| `fr` | Formal (`vous`)      |
+| `es` | Informal (`tú`)      |
+| `de` | Informal (`du`)      |
+| `ja` | Polite (`です/ます`) |
+| `ar` | Modern Standard      |
+| `pl` | Informal (`ty`)      |
 
 ## 1. Reviewing or Improving an Existing Translation
 
@@ -24,9 +24,8 @@ You do not need a full local build setup to improve wording in an existing local
 
 1. Open the locale file under `packages/beacon-types/src/i18n/locales/<locale>.ts` (compare side-by-side with `packages/beacon-types/src/i18n/locales/en.ts` for context).
 2. Check domain-specific Tezos and wallet terminology (for example: _wallet_, _extension_, _hardware wallet_, _pairing_, _QR code_, _private key_, _network_, and _operation_).
-3. Keep all template placeholders inside curly braces unchanged (`{{wallet}}`, `{{standard}}`, `{{suffix}}`, `{{payloadHash}}`, `{{signature}}`, `{{index}}`). Do not translate the identifier inside `{{...}}`.
-4. Ensure link labels such as `ui.walletConnectErrors['relay-unreachable'].link.label` remain self-contained, descriptive link phrases (for example, _"View connection troubleshooting guide"_ rather than _"here"_) so screen readers can announce them meaningfully out of context.
-5. Once you have reviewed the full file, update `meta.status` at the top of the locale object from `'ai-draft'` to `'human-reviewed'`.
+3. Ensure link labels such as `ui.walletConnectErrors['relay-unreachable'].link.label` remain self-contained, descriptive link phrases (for example, _"View connection troubleshooting guide"_ rather than _"here"_) so screen readers can announce them meaningfully out of context.
+4. Once you have reviewed the full file, update `meta.status` at the top of the locale object from `'ai-draft'` to `'human-reviewed'`.
 
 ## 2. Adding a New Language
 
@@ -36,13 +35,14 @@ To add a new language (for example, Portuguese `pt`):
 
 1. Copy `packages/beacon-types/src/i18n/locales/en.ts` to `packages/beacon-types/src/i18n/locales/pt.ts`.
 2. Update the `meta` section (`locale`, `name`, `direction: 'ltr' | 'rtl'`, and `status: 'human-reviewed'` or `'ai-draft'`).
-3. Translate all strings in `errors`, `dapp`, `ui`, and `aria`, preserving any `{{wallet}}`, `{{standard}}`, `{{suffix}}`, `{{payloadHash}}`, `{{signature}}`, and `{{index}}` tokens.
-4. Register the new locale in `packages/beacon-types/src/i18n/locales/index.ts` (import `ptMessages` and add it to `builtInLocales`), then add `ptMessages` to the named re-exports in `packages/beacon-types/src/i18n/index.ts`, `packages/beacon-core/src/index.ts`, `packages/beacon-dapp/src/index.ts`, `packages/beacon-ui/src/i18n/messages.ts` and `packages/beacon-ui/src/index.ts`, and add the locale code to `expectedLocaleCodes` in `packages/beacon-types/__tests__/i18n.test.ts`.
-5. Run the i18n unit test suite to verify schema completeness and placeholder token parity:
+3. Translate all strings in `errors`, `dapp`, `ui`, and `aria`.
+4. Register the locale. The locale registration test below names every file that still lacks it.
+5. Run the locale checks:
 
 ```bash
 npm run tsc --workspace=@ecadlabs/beacon-types
 npx vitest run packages/beacon-types/__tests__/i18n.test.ts
+node --test scripts/__tests__/i18n-locales.test.js
 ```
 
 ## 3. Browser Language Detection and Overriding Translations in Your dApp
