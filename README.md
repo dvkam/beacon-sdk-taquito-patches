@@ -259,17 +259,6 @@ For iOS wallets, the wallet needs to define a custom URL scheme to support same-
 
 DApps that present their own request notifications can [disable built-in toasts](docs/ui-options.md) while keeping pairing and modal alerts.
 
-## Development
-
-CI runs the steps in [`.github/workflows/ci.yml`](.github/workflows/ci.yml); see
-[CONTRIBUTING.md](CONTRIBUTING.md).
-
-Once the SDK is built, you can open [`examples/dapp.html`](./examples/dapp.html) or
-[`examples/wallet.html`](./examples/wallet.html) in your
-browser and try the basic functionality. To support browser extensions, the
-examples should be served over HTTP rather than opened directly from disk.
-For [`examples/wallet-wc.html`](./examples/wallet-wc.html) and the Playwright WalletConnect E2E suite, set `BEACON_WC_PROJECT_ID` in your environment (or pass `?projectId=<id>` in the page URL) so `scripts/static-server.js` provides your Reown project ID via `/env.js`.
-
 ## Node.js support
 
 CI builds and tests the SDK on Node.js 22, 24 and 26 LTS. Maintenance LTS releases
