@@ -6,12 +6,6 @@ import { MatrixMessageType } from '../../src/matrix-client/models/MatrixMessage'
 import type { MatrixEventSendResponse } from '../../src/matrix-client/models/api/MatrixEventSend'
 import type { MatrixRoomJoinResponse } from '../../src/matrix-client/models/api/MatrixRoomJoin'
 
-const flushMicrotasks = async (ticks = 20): Promise<void> => {
-  for (let i = 0; i < ticks; i++) {
-    await Promise.resolve()
-  }
-}
-
 const rateLimited = (body: object = { errcode: 'M_LIMIT_EXCEEDED' }, headers?: HeadersInit) =>
   Response.json(body, { status: 429, headers })
 
@@ -43,7 +37,7 @@ describe('Matrix rate limits and account errors (#261)', () => {
           body: 'hi'
         }
       )
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(0)
       expect(fetchMock).toHaveBeenCalledTimes(1)
 
       await vi.advanceTimersByTimeAsync(1999)
@@ -92,6 +86,23 @@ describe('Matrix rate limits and account errors (#261)', () => {
       })
     })
 
+    it('ignores delays that cannot be represented in milliseconds', async () => {
+      const fetchMock = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(
+          rateLimited({ retry_after_ms: 1e100 }, { 'Retry-After': '9'.repeat(320) })
+        )
+        .mockResolvedValueOnce(Response.json({ room_id: '!new' }))
+      const client = new MatrixHttpClient('https://matrix.example')
+
+      const outcome = client
+        .post<MatrixRoomJoinResponse>('/rooms/!room/join', {})
+        .catch((reason: unknown) => reason)
+      await vi.advanceTimersByTimeAsync(1000)
+      await expect(outcome).resolves.toEqual({ room_id: '!new' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
     it('gives up after a bounded number of rate-limited attempts', async () => {
       const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => rateLimited())
       const client = new MatrixHttpClient('https://matrix.example')
@@ -131,7 +142,7 @@ describe('Matrix rate limits and account errors (#261)', () => {
       const outcome = client
         .post<MatrixRoomJoinResponse>('/rooms/!room/join', {})
         .catch((reason: unknown) => reason)
-      await flushMicrotasks()
+      await vi.advanceTimersByTimeAsync(0)
       await client.cancelAllRequests()
 
       await expect(outcome).resolves.toMatchObject({ name: 'AbortError' })
@@ -247,23 +258,88 @@ describe('Matrix rate limits and account errors (#261)', () => {
       }
     })
 
-    it('waits the advised delay when a sync stays rate limited', async () => {
-      const { client, health, count } = createRelay([
+    it('respects a short rate limit on wake and refreshes the next long poll', async () => {
+      const { client, count } = createRelay([
         syncOk('s1'),
-        () => rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 60_000 }),
-        syncOk('s2')
+        () => rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 5000 })
       ])
       try {
         await client.start(user)
-        await vi.advanceTimersByTimeAsync(0)
-        expect(health).toEqual([{ health: 'degraded', reason: 'rate_limited' }])
-
-        await vi.advanceTimersByTimeAsync(59_999)
+        await vi.advanceTimersByTimeAsync(1100)
+        window.dispatchEvent(new Event('focus'))
+        await vi.advanceTimersByTimeAsync(3899)
         expect(count('sync')).toBe(2)
         await vi.advanceTimersByTimeAsync(1)
-
         expect(count('sync')).toBe(3)
-        expect(health).toEqual([{ health: 'degraded', reason: 'rate_limited' }, { health: 'ok' }])
+
+        await vi.advanceTimersByTimeAsync(1000)
+        window.dispatchEvent(new Event('online'))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(count('sync')).toBe(4)
+      } finally {
+        await client.stop()
+      }
+    })
+
+    it.each([60_000, 2_147_483_648])(
+      'waits %i ms when a sync stays rate limited',
+      async (delay) => {
+        const { client, health, count } = createRelay([
+          syncOk('s1'),
+          () => rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: delay }),
+          syncOk('s2')
+        ])
+        try {
+          await client.start(user)
+          await vi.advanceTimersByTimeAsync(0)
+          expect(health).toEqual([{ health: 'degraded', reason: 'rate_limited' }])
+
+          await vi.advanceTimersByTimeAsync(1)
+          expect(count('sync')).toBe(2)
+          await vi.advanceTimersByTimeAsync(delay - 2)
+          expect(count('sync')).toBe(2)
+          await vi.advanceTimersByTimeAsync(1)
+
+          expect(count('sync')).toBe(3)
+          expect(health).toEqual([{ health: 'degraded', reason: 'rate_limited' }, { health: 'ok' }])
+        } finally {
+          await client.stop()
+        }
+      }
+    )
+
+    it('ignores late suspensions and recoveries from the previous session', async () => {
+      const lateFailure = Promise.withResolvers<Response>()
+      const lateSuccess = Promise.withResolvers<Response>()
+      const suspended = () => Response.json({ errcode: 'M_USER_SUSPENDED' }, { status: 403 })
+      const syncReplies = [syncOk('s1')]
+      const { client, health, count } = createRelay(syncReplies, [
+        () => lateFailure.promise,
+        () => lateSuccess.promise,
+        suspended
+      ])
+      try {
+        await client.start(user)
+        const failed = client
+          .sendTextMessage('!room:relay', 'first')
+          .catch((reason: unknown) => reason)
+        const sent = client.sendTextMessage('!room:relay', 'second')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(count('send')).toBe(2)
+        await client.stop()
+
+        syncReplies.push(syncOk('s2'))
+        await client.start(user)
+        lateFailure.resolve(suspended())
+        await expect(failed).resolves.toMatchObject({ errcode: 'M_USER_SUSPENDED' })
+        expect(health).toEqual([])
+
+        await expect(client.sendTextMessage('!room:relay', 'third')).rejects.toMatchObject({
+          errcode: 'M_USER_SUSPENDED'
+        })
+        lateSuccess.resolve(Response.json({ event_id: '$sent' }))
+        await sent
+        expect(health).toEqual([{ health: 'degraded', reason: 'account_suspended' }])
       } finally {
         await client.stop()
       }
@@ -293,7 +369,7 @@ describe('Matrix rate limits and account errors (#261)', () => {
 
         // A sync problem takes precedence; once sync recovers, the suspension still shows.
         resolveSync(rateLimited({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 60_000 }))
-        await flushMicrotasks()
+        await vi.advanceTimersByTimeAsync(0)
         expect(health).toEqual([suspended, rateLimitedHealth])
         await vi.advanceTimersByTimeAsync(60_000)
         expect(health).toEqual([suspended, rateLimitedHealth, suspended])
