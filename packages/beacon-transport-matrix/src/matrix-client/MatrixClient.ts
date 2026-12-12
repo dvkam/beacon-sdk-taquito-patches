@@ -29,6 +29,7 @@ interface MatrixLoginConfig {
 const IMMEDIATE_POLLING_RETRIES = 3
 const RETRY_INTERVAL = 5000
 const MIN_WAKE_SYNC_AGE_MS = 1000
+const MAX_TIMER_MS = 2_147_483_647
 // A locked account keeps its session; polling detects when the lock is lifted.
 const LOCKED_RETRY_INTERVAL = 30_000
 const MAX_LOCKED_RETRY_INTERVAL = 300_000
@@ -73,8 +74,7 @@ const syncRetryDelay = (
 
 interface ActiveSyncAttempt {
   controller: AbortController
-  startedAt: number
-  canAbortOnWake: boolean
+  wakeAt: number | undefined
   abortedByWake: boolean
 }
 
@@ -512,10 +512,9 @@ export class MatrixClient {
     }
     const active = this.activeSync
     if (
-      active &&
-      active.canAbortOnWake &&
+      active?.wakeAt !== undefined &&
       !active.controller.signal.aborted &&
-      Date.now() - active.startedAt >= MIN_WAKE_SYNC_AGE_MS
+      Date.now() >= active.wakeAt
     ) {
       active.abortedByWake = true
       active.controller.abort(new DOMException('Matrix sync refreshed on wake', 'AbortError'))
@@ -632,13 +631,23 @@ export class MatrixClient {
 
   private async waitForNextPoll(delayMs: number, wakeable: boolean): Promise<void> {
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pollingRetry?.timer === timer) {
+      const schedule = (remaining: number): void => {
+        const delay = Math.min(remaining, MAX_TIMER_MS)
+        const timer = setTimeout(() => {
+          if (this.pollingRetry?.timer !== timer) {
+            return
+          }
+          if (remaining > delay) {
+            schedule(remaining - delay)
+
+            return
+          }
           this.pollingRetry = undefined
-        }
-        resolve()
-      }, delayMs)
-      this.pollingRetry = { timer, complete: resolve, wakeable }
+          resolve()
+        }, delay)
+        this.pollingRetry = { timer, complete: resolve, wakeable }
+      }
+      schedule(delayMs)
     })
   }
 
@@ -660,7 +669,11 @@ export class MatrixClient {
    * Track a suspended account, and its end, through requests that a suspension forbids.
    */
   private async trackSuspension<T>(request: Promise<T>): Promise<T> {
+    const session = this.session
     const setSuspended = async (suspended: boolean): Promise<void> => {
+      if (session !== this.session) {
+        return
+      }
       this.suspended = suspended
       await this.publishHealth().catch((error) => logger.warn('publishHealth', error))
     }
@@ -685,10 +698,11 @@ export class MatrixClient {
    */
   private async sync(canAbortOnWake = false): Promise<MatrixSyncResponse> {
     return this.requiresAuthorization('sync', async (accessToken) => {
+      const nextWake = (): number | undefined =>
+        canAbortOnWake ? Date.now() + MIN_WAKE_SYNC_AGE_MS : undefined
       const syncAttempt: ActiveSyncAttempt = {
         controller: new AbortController(),
-        startedAt: Date.now(),
-        canAbortOnWake,
+        wakeAt: nextWake(),
         abortedByWake: false
       }
       this.activeSync = syncAttempt
@@ -696,7 +710,10 @@ export class MatrixClient {
         return await this.eventService.sync(accessToken, {
           pollingTimeout: this.store.get('pollingTimeout'),
           syncToken: this.store.get('syncToken'),
-          signal: syncAttempt.controller.signal
+          signal: syncAttempt.controller.signal,
+          onRetryWaitChange: (waiting) => {
+            syncAttempt.wakeAt = waiting ? undefined : nextWake()
+          }
         })
       } catch (error) {
         if (syncAttempt.abortedByWake) {

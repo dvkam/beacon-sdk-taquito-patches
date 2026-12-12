@@ -17,7 +17,7 @@ const RATE_LIMIT_BACKOFF_MS = 1_000
  */
 const readRetryAfterMs = (response: Response, body: unknown): number | undefined => {
   const bodyDelay = (body as { retry_after_ms?: unknown } | undefined)?.retry_after_ms
-  if (typeof bodyDelay === 'number' && Number.isFinite(bodyDelay) && bodyDelay >= 0) {
+  if (typeof bodyDelay === 'number' && Number.isSafeInteger(bodyDelay) && bodyDelay >= 0) {
     return bodyDelay
   }
   const header = response.headers.get('Retry-After')?.trim()
@@ -25,7 +25,9 @@ const readRetryAfterMs = (response: Response, body: unknown): number | undefined
     return undefined
   }
   if (/^\d+$/.test(header)) {
-    return Number(header) * 1000
+    const delay = Number(header) * 1000
+
+    return Number.isSafeInteger(delay) ? delay : undefined
   }
   const date = Date.parse(header)
 
@@ -46,13 +48,25 @@ const rateLimitDelay = (error: MatrixRequestError, attempt: number): number | un
   return delay <= MAX_RATE_LIMIT_WAIT_MS ? delay : undefined
 }
 
-const waitForRetry = (delayMs: number, signal: AbortSignal): Promise<void> =>
+export interface HttpOptions {
+  accessToken?: string
+  timeoutMs?: number
+  signal?: AbortSignal
+  onRetryWaitChange?: (waiting: boolean) => void
+}
+
+const waitForRetry = (
+  delayMs: number,
+  signal: AbortSignal,
+  onRetryWaitChange: HttpOptions['onRetryWaitChange']
+): Promise<void> =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) {
       reject(signal.reason)
 
       return
     }
+    onRetryWaitChange?.(true)
     const timer = setTimeout(resolve, delayMs)
     signal.addEventListener(
       'abort',
@@ -62,13 +76,7 @@ const waitForRetry = (delayMs: number, signal: AbortSignal): Promise<void> =>
       },
       { once: true }
     )
-  })
-
-export interface HttpOptions {
-  accessToken?: string
-  timeoutMs?: number
-  signal?: AbortSignal
-}
+  }).finally(() => onRetryWaitChange?.(false))
 
 type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE'
 
@@ -192,7 +200,7 @@ export class MatrixHttpClient {
           throw failure
         }
         logger.warn('send', `rate limited, retrying in ${Math.round(delay)} ms`)
-        await waitForRetry(delay, signal)
+        await waitForRetry(delay, signal, config?.onRetryWaitChange)
       }
     } finally {
       clearTimeout(timeoutTimer)
