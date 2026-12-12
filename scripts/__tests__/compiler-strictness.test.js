@@ -8,6 +8,9 @@ const ts = require('typescript')
 
 const root = path.resolve(__dirname, '../..')
 const configName = /^tsconfig.*\.json$/
+// Packages whose sources and tests check indexed reads (#210). The option moves
+// to the root tsconfig once every package is listed.
+const uncheckedIndexPackages = ['beacon-core']
 
 // Every project that emits or typechecks repository TypeScript.
 function projects() {
@@ -80,4 +83,27 @@ test('the shared options report unreachable code and unused labels as errors', (
 
   assert.ok(codes.includes(7027), `missing unreachable-code error in ${codes}`)
   assert.ok(codes.includes(7028), `missing unused-label error in ${codes}`)
+})
+
+test('migrated packages reject unchecked indexed reads', () => {
+  for (const name of uncheckedIndexPackages) {
+    for (const config of projects().filter((file) => file.startsWith(`packages/${name}/`))) {
+      assert.equal(options(config).noUncheckedIndexedAccess, true, config)
+    }
+    const codes = errorCodes(
+      `packages/${name}/tsconfig.json`,
+      [
+        'const values: string[] = []',
+        'const rooms: Record<string, string> = {}',
+        'export const first: string = values[0]',
+        "export const room: string = rooms['peer']"
+      ].join('\n')
+    )
+    // One error for the array element and one for the record lookup.
+    assert.deepEqual(
+      codes.filter((code) => code === 2322),
+      [2322, 2322],
+      `${name} accepted an unchecked read: ${codes}`
+    )
+  }
 })
