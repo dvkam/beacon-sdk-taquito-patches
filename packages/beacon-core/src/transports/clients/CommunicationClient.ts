@@ -9,6 +9,39 @@ import {
 } from '@ecadlabs/beacon-utils'
 import { clientSessionKeys, serverSessionKeys, SessionKeys } from '@stablelib/x25519-session'
 import { ClientEventHandlerMap } from './ClientEvents'
+
+// Deriving session keys costs two Ed25519-to-X25519 conversions and an X25519 multiplication,
+// several milliseconds in JavaScript. They depend only on the two keys, so each key pair keeps
+// the keys it derived: up to 64 entries per key pair, oldest inserted dropped first.
+const SESSION_KEY_CACHE_LIMIT = 64
+const sessionKeyCache = new WeakMap<KeyPair, Map<string, SessionKeys>>()
+
+const cachedSessionKeys = (
+  selfKeypair: KeyPair,
+  cacheKey: string,
+  derive: () => SessionKeys
+): SessionKeys => {
+  let cache = sessionKeyCache.get(selfKeypair)
+  if (!cache) {
+    cache = new Map()
+    sessionKeyCache.set(selfKeypair, cache)
+  }
+  const cached = cache.get(cacheKey)
+  if (cached) {
+    return cached
+  }
+  const derived = derive()
+  if (cache.size >= SESSION_KEY_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) {
+      cache.delete(oldest)
+    }
+  }
+  cache.set(cacheKey, derived)
+
+  return derived
+}
+
 /**
  * @internalapi
  *
@@ -58,12 +91,14 @@ export abstract class CommunicationClient {
     otherPublicKey: string,
     selfKeypair: KeyPair
   ): Promise<SessionKeys> {
-    return serverSessionKeys(
-      {
-        publicKey: convertPublicKeyToX25519(selfKeypair.publicKey),
-        secretKey: convertSecretKeyToX25519(selfKeypair.secretKey)
-      },
-      convertPublicKeyToX25519(Buffer.from(otherPublicKey, 'hex'))
+    return cachedSessionKeys(selfKeypair, `server:${otherPublicKey}`, () =>
+      serverSessionKeys(
+        {
+          publicKey: convertPublicKeyToX25519(selfKeypair.publicKey),
+          secretKey: convertSecretKeyToX25519(selfKeypair.secretKey)
+        },
+        convertPublicKeyToX25519(Buffer.from(otherPublicKey, 'hex'))
+      )
     )
   }
 
@@ -77,12 +112,14 @@ export abstract class CommunicationClient {
     otherPublicKey: string,
     selfKeypair: KeyPair
   ): Promise<SessionKeys> {
-    return clientSessionKeys(
-      {
-        publicKey: convertPublicKeyToX25519(selfKeypair.publicKey),
-        secretKey: convertSecretKeyToX25519(selfKeypair.secretKey)
-      },
-      convertPublicKeyToX25519(Buffer.from(otherPublicKey, 'hex'))
+    return cachedSessionKeys(selfKeypair, `client:${otherPublicKey}`, () =>
+      clientSessionKeys(
+        {
+          publicKey: convertPublicKeyToX25519(selfKeypair.publicKey),
+          secretKey: convertSecretKeyToX25519(selfKeypair.secretKey)
+        },
+        convertPublicKeyToX25519(Buffer.from(otherPublicKey, 'hex'))
+      )
     )
   }
 
