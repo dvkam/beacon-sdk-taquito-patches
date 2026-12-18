@@ -29,6 +29,7 @@ import {
 } from '@ecadlabs/beacon-types'
 import { KeyPair, generateGUID, getAddressFromPublicKey } from '@ecadlabs/beacon-utils'
 import type { ProposalTypes, SessionTypes, SignClientTypes } from '@walletconnect/types'
+import { WalletConnectProposalRejectedError } from './WalletConnectProposalRejectedError'
 import { WalletConnectWalletCommunicationClient } from './WalletConnectWalletCommunicationClient'
 
 const logger = new Logger('WalletWalletConnectTransport')
@@ -158,6 +159,9 @@ const getGrantedMethods = (scopes: readonly PermissionScope[]): string[] => {
   return granted
 }
 
+const ungrantedMethods = (pending: PendingProposal, granted: ReadonlySet<string>): string[] =>
+  (pending.requiredTezos?.methods ?? []).filter((method) => !granted.has(method))
+
 type ProposalApprovalResult =
   | {
       kind: 'approve'
@@ -178,7 +182,7 @@ const buildProposalApprovalPayload = async (
   const grantedMethods = getGrantedMethods(permResponse.scopes)
   const grantedSet = new Set(grantedMethods)
   const requiredMethods = pending.requiredTezos?.methods ?? []
-  const unsatisfiedRequired = requiredMethods.filter((method) => !grantedSet.has(method))
+  const unsatisfiedRequired = ungrantedMethods(pending, grantedSet)
   if (unsatisfiedRequired.length > 0) {
     return {
       kind: 'reject',
@@ -932,6 +936,17 @@ export class WalletWalletConnectTransport extends Transport<
     })
   }
 
+  /** @internal A rejected proposal must not overwrite an existing permission. */
+  public willRejectProposal(id: string, scopes: readonly PermissionScope[]): boolean {
+    const pending = this.pendingByBeaconId.get(id)
+
+    return (
+      pending?.kind === 'proposal' &&
+      pending.approval.kind === 'pending' &&
+      ungrantedMethods(pending, new Set(getGrantedMethods(scopes))).length > 0
+    )
+  }
+
   private async respondToProposal(
     signClient: SignClientInstance,
     pending: PendingProposal,
@@ -971,7 +986,7 @@ export class WalletWalletConnectTransport extends Transport<
           this.pendingByBeaconId.delete(id)
         }
       }
-      throw new Error(approvalPayload.reason.message)
+      throw new WalletConnectProposalRejectedError(approvalPayload.reason.message)
     }
 
     const { accounts, methods, events, sessionProperties } = approvalPayload

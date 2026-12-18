@@ -1,5 +1,6 @@
 import { LocalStorage } from '@ecadlabs/beacon-core'
 import {
+  PermissionScope,
   BeaconErrorType,
   BeaconMessageType,
   OperationRequestOutput,
@@ -91,6 +92,33 @@ describe('WalletClient with walletConnectOptions', () => {
   const pkh = 'tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb'
   const pk = 'edpkuSLWfVU1Vq7Jg9FucPyKmma6otcMHac9zG4oU1KMHSTBpJuGQ2'
 
+  const proposeSession = async (id: number) => {
+    await currentSignClient.trigger('session_proposal', {
+      id,
+      params: {
+        id,
+        proposer: {
+          publicKey: DAPP_WC_PK,
+          metadata: {
+            name: 'WC dApp',
+            url: 'https://wc-dapp.example',
+            icons: ['https://wc-dapp.example/icon.png']
+          }
+        },
+        requiredNamespaces: {
+          tezos: {
+            chains: ['tezos:mainnet'],
+            methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+            events: ['requestAcknowledged']
+          }
+        },
+        sessionProperties: {
+          beacon_sdk_version: '4.9.0-ecad-beta.0'
+        }
+      }
+    })
+  }
+
   beforeEach(() => {
     localStorage.clear()
     currentSignClient = createMockSignClient()
@@ -118,32 +146,7 @@ describe('WalletClient with walletConnectOptions', () => {
       delivered.push(message)
     })
 
-    // 1. session_proposal -> PermissionRequestOutput -> respondPermission -> approve
-    await currentSignClient.trigger('session_proposal', {
-      id: 11,
-      params: {
-        id: 11,
-        proposer: {
-          publicKey: DAPP_WC_PK,
-          metadata: {
-            name: 'WC dApp',
-            url: 'https://wc-dapp.example',
-            icons: ['https://wc-dapp.example/icon.png']
-          }
-        },
-        requiredNamespaces: {
-          tezos: {
-            chains: ['tezos:mainnet'],
-            methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
-            events: ['requestAcknowledged']
-          }
-        },
-        sessionProperties: {
-          beacon_sdk_version: '4.9.0-ecad-beta.0'
-        }
-      }
-    })
-
+    await proposeSession(11)
     await vi.waitFor(() => expect(delivered).toHaveLength(1))
     const permRequest = delivered[0] as PermissionRequestOutput
     expect(permRequest.type).toBe(BeaconMessageType.PermissionRequest)
@@ -262,4 +265,54 @@ describe('WalletClient with walletConnectOptions', () => {
 
     await walletClient.destroy()
   })
+
+  it.each([false, true])(
+    'cleans up a rejected proposal (existing permission: %s)',
+    async (existing) => {
+      const walletClient = new WalletClient({
+        name: 'My WC Wallet',
+        storage: new LocalStorage(),
+        walletConnectOptions: { projectId: 'test-project-id' }
+      })
+      const delivered: WalletRequestOutputMessage[] = []
+      try {
+        await walletClient.init()
+        await walletClient.connect((message) => {
+          delivered.push(message)
+        })
+        if (existing) {
+          await proposeSession(10)
+          await vi.waitFor(() => expect(delivered).toHaveLength(1))
+          await walletClient.respondPermission(delivered[0] as PermissionRequestOutput, {
+            publicKey: pk
+          })
+          currentSignClient.approve.mockClear()
+        }
+        const before = await walletClient.getPermissions()
+        expect(before).toHaveLength(existing ? 1 : 0)
+        await proposeSession(11)
+        await vi.waitFor(() => expect(delivered).toHaveLength(existing ? 2 : 1))
+        const request = delivered[delivered.length - 1] as PermissionRequestOutput
+        const partial = { publicKey: pk, scopes: [PermissionScope.OPERATION_REQUEST] }
+
+        currentSignClient.reject.mockRejectedValueOnce(new Error('temporary relay failure'))
+        await expect(walletClient.respondPermission(request, partial)).rejects.toThrow(
+          'temporary relay failure'
+        )
+        expect(walletClient.getPendingRequests()).toHaveLength(1)
+        expect(await walletClient.getPermissions()).toEqual(before)
+
+        await expect(walletClient.respondPermission(request, partial)).rejects.toThrow(/tezos_sign/)
+        expect(currentSignClient.reject).toHaveBeenCalledTimes(2)
+        expect(await walletClient.getPermissions()).toEqual(before)
+        expect(walletClient.getPendingRequests()).toHaveLength(0)
+        await expect(walletClient.respondPermission(request, { publicKey: pk })).rejects.toThrow(
+          /No matching request/
+        )
+        expect(currentSignClient.approve).not.toHaveBeenCalled()
+      } finally {
+        await walletClient.destroy()
+      }
+    }
+  )
 })

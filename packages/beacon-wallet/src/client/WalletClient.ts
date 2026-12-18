@@ -73,6 +73,7 @@ import {
 } from '../interceptors/buildResponseInput'
 import { WalletP2PTransport } from '../transports/WalletP2PTransport'
 import { WalletWalletConnectTransport } from '../transports/WalletWalletConnectTransport'
+import { WalletConnectProposalRejectedError } from '../transports/WalletConnectProposalRejectedError'
 import { IncomingRequestInterceptor } from '../interceptors/IncomingRequestInterceptor'
 import { OutgoingResponseInterceptor } from '../interceptors/OutgoingResponseInterceptor'
 
@@ -761,12 +762,26 @@ export class WalletClient extends Client {
     await OutgoingResponseInterceptor.intercept({
       senderId: await getSenderId(await this.beaconId),
       request: matchedRequest[0],
+      skipPermissionPersistence:
+        matchedRequest[1]?.origin === Origin.WALLETCONNECT &&
+        'type' in message &&
+        message.type === BeaconMessageType.PermissionResponse &&
+        'scopes' in message &&
+        this.getWalletConnectTransport()?.willRejectProposal(message.id, message.scopes),
       message,
       ownAppMetadata: await this.getOwnAppMetadata(),
       permissionManager: this.permissionManager,
       appMetadataManager: this.appMetadataManager,
       interceptorCallback: async (response: WalletResponseOutputMessage): Promise<void> => {
-        await this.respondToMessage(response, matchedRequest[1])
+        try {
+          await this.respondToMessage(response, matchedRequest[1])
+        } catch (error) {
+          // A failed relay call is retryable. Only a delivered rejection is terminal.
+          if (error instanceof WalletConnectProposalRejectedError) {
+            this.dismissPendingRequest(message.id)
+          }
+          throw error
+        }
       }
     })
 
