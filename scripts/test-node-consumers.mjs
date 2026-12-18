@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { availableParallelism, tmpdir } from 'node:os'
 import path from 'node:path'
 
 import {
@@ -35,6 +35,75 @@ function run(args, cwd, { capture = false, timeout = 180_000 } = {}) {
   return result.stdout
 }
 
+function runAsyncCapture(args, cwd, { timeout = 180_000 } = {}) {
+  return new Promise((resolveResult, rejectResult) => {
+    const child = spawn(process.execPath, args, {
+      cwd,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    const stdout = []
+    const stderr = []
+    let timedOut = false
+    // Settle on 'close' even after a timeout, so the child has exited before cleanup.
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGTERM')
+    }, timeout)
+    child.stdout.on('data', (chunk) => stdout.push(chunk))
+    child.stderr.on('data', (chunk) => stderr.push(chunk))
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      rejectResult(error)
+    })
+    child.on('close', (code, signal) => {
+      clearTimeout(timer)
+      const errText = Buffer.concat(stderr).toString('utf8')
+      if (errText) process.stderr.write(errText)
+      if (timedOut) {
+        rejectResult(new Error(`Child process timed out after ${timeout}ms: ${args.join(' ')}`))
+        return
+      }
+      if (code !== 0) {
+        rejectResult(
+          new Error(
+            `Child process failed (status ${code}, signal ${signal ?? 'none'}): ${args.join(' ')}`
+          )
+        )
+        return
+      }
+      resolveResult(Buffer.concat(stdout).toString('utf8'))
+    })
+  })
+}
+
+// Stops starting new items after the first failure, but waits for the ones already
+// running, so the caller's cleanup never deletes a directory a child still writes to.
+async function mapWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length)
+  let nextIndex = 0
+  let failed = false
+  async function worker() {
+    while (!failed && nextIndex < items.length) {
+      const index = nextIndex++
+      try {
+        results[index] = await fn(items[index])
+      } catch (error) {
+        failed = true
+        throw error
+      }
+    }
+  }
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
+  )
+  const rejection = settled.find((outcome) => outcome.status === 'rejected')
+  if (rejection) {
+    throw rejection.reason
+  }
+  return results
+}
+
 if (!npmCli || !existsSync(npmCli)) {
   throw new Error(
     'Run this check through npm run test:node-consumers using the pinned npm version.'
@@ -55,10 +124,12 @@ try {
   mkdirSync(archiveRoot)
   mkdirSync(consumerRoot)
 
-  const dependencies = {}
-  for (const { directory, manifest } of packages) {
-    const packed = JSON.parse(
-      run(
+  const packConcurrency = Math.max(1, Math.min(availableParallelism(), 4))
+  const packedEntries = await mapWithConcurrency(
+    packages,
+    packConcurrency,
+    async ({ directory, manifest }) => {
+      const stdout = await runAsyncCapture(
         [
           npmCli,
           'pack',
@@ -68,22 +139,23 @@ try {
           '--pack-destination',
           archiveRoot
         ],
-        directory,
-        { capture: true }
+        directory
       )
-    )
-    const archive = packed[0]
-    if (
-      packed.length !== 1 ||
-      archive.name !== manifest.name ||
-      archive.version !== manifest.version ||
-      typeof archive.filename !== 'string' ||
-      path.basename(archive.filename) !== archive.filename
-    ) {
-      throw new Error(`Unexpected npm pack output for ${manifest.name}.`)
+      const packed = JSON.parse(stdout)
+      const archive = packed[0]
+      if (
+        packed.length !== 1 ||
+        archive.name !== manifest.name ||
+        archive.version !== manifest.version ||
+        typeof archive.filename !== 'string' ||
+        path.basename(archive.filename) !== archive.filename
+      ) {
+        throw new Error(`Unexpected npm pack output for ${manifest.name}.`)
+      }
+      return [manifest.name, `file:${path.join(archiveRoot, archive.filename)}`]
     }
-    dependencies[manifest.name] = `file:${path.join(archiveRoot, archive.filename)}`
-  }
+  )
+  const dependencies = Object.fromEntries(packedEntries)
 
   writeJson(path.join(consumerRoot, 'package.json'), {
     name: 'beacon-node-consumer',
