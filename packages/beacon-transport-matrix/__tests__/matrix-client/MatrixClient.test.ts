@@ -175,7 +175,7 @@ describe('MatrixClient', () => {
       expect(login).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(0)
       expect(login).toHaveBeenCalledTimes(4)
-      await vi.advanceTimersByTimeAsync(4999)
+      await vi.advanceTimersByTimeAsync(19999)
       expect(login).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(1)
       expect(login).toHaveBeenCalledTimes(5)
@@ -266,6 +266,96 @@ describe('MatrixClient', () => {
       // Advancing by 1ms (reaching 5000ms total) triggers the 4th retry
       await vi.advanceTimersByTimeAsync(1)
       expect(sync).toHaveBeenCalledTimes(5)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('backs off exponentially and emits degraded once when renewal stays M_UNKNOWN_TOKEN', async () => {
+      const { client, login, sync } = setup()
+      const healthEvents: unknown[] = []
+      client.onHealthTransition((event) => {
+        healthEvents.push(event)
+      })
+
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+      expect(sync).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+
+      // Initial poll triggers renewal attempt 1 -> post-renewal sync still returns M_UNKNOWN_TOKEN
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      // Must emit degraded once and MUST NOT emit token_renewed
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      // First renewal failure backs off 5000ms (no immediate retries at 0ms or 4999ms)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      // At 5000ms -> renewal attempt 2 -> fails -> backs off 10000ms
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      // At 10000ms -> renewal attempt 3 -> fails -> backs off 20000ms
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(4)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('honors server retry_after_ms (capped at 300s) on M_LIMIT_EXCEEDED during renewal', async () => {
+      const { client, login, sync } = setup()
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 60_000 })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      // Must wait the full 60s server retry_after_ms rather than 5s
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('stops polling and notifies deactivation listener on mid-session M_USER_DEACTIVATED', async () => {
+      const { client, login, sync } = setup()
+      const healthEvents: unknown[] = []
+      const onDeactivated = vi.fn()
+      client.onHealthTransition((event) => {
+        healthEvents.push(event)
+      })
+      client.onAccountDeactivated(onDeactivated)
+
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue({ errcode: 'M_USER_DEACTIVATED', error: 'deactivated' })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(onDeactivated).toHaveBeenCalledTimes(1)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      // Must NOT retry login ever again after deactivation
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(login).toHaveBeenCalledTimes(2)
 
       await client.stop()
       await vi.runOnlyPendingTimersAsync()

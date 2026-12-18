@@ -853,6 +853,25 @@ export class P2PCommunicationClient extends CommunicationClient {
         })
       }
     })
+    client.onAccountDeactivated?.(async () => {
+      if (!this.isCurrentSession(owner) || this.matrixClient !== client) {
+        return
+      }
+      logger.error('start', 'Matrix account deactivated mid-session; rotating key pair')
+      this.disposeSubscriptions(client)
+      await this.stopMatrixClient(client).catch((stopError) => logger.error(stopError))
+      if (this.matrixClient === client) {
+        this.matrixClient = undefined
+      }
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      await this.generateNewKeyPair(session)
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      await this.resetSession(session)
+    })
 
     const replay = this.initialReplay
     this.initialListener = async (

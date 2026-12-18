@@ -27,7 +27,60 @@ interface MatrixLoginConfig {
 
 const IMMEDIATE_POLLING_RETRIES = 3
 const RETRY_INTERVAL = 5000
+const MAX_RENEWAL_BACKOFF_MS = 300_000
+const MAX_RETRY_AFTER_MS = 300_000
 const MIN_WAKE_SYNC_AGE_MS = 1000
+
+const getMatrixErrorCode = (error: unknown): string | undefined => {
+  if (typeof error === 'object' && error !== null && 'errcode' in error) {
+    const errcode = (error as { errcode?: unknown }).errcode
+
+    return typeof errcode === 'string' ? errcode : undefined
+  }
+
+  return undefined
+}
+
+const getRetryAfterMs = (error: unknown): number | undefined => {
+  if (typeof error === 'object' && error !== null && 'retry_after_ms' in error) {
+    const retryAfter = (error as { retry_after_ms?: unknown }).retry_after_ms
+    if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
+      return Math.min(retryAfter, MAX_RETRY_AFTER_MS)
+    }
+  }
+
+  return undefined
+}
+
+const RENEWAL_FAILED_SYMBOL = Symbol('MatrixRenewalFailed')
+
+interface RenewalFailedMarker {
+  readonly [RENEWAL_FAILED_SYMBOL]: true
+  readonly cause: unknown
+}
+
+const isRenewalFailedMarker = (error: unknown): error is RenewalFailedMarker =>
+  typeof error === 'object' && error !== null && RENEWAL_FAILED_SYMBOL in error
+
+const computeRetryDelayMs = (
+  isRenewalFailure: boolean,
+  consecutiveRenewalFailures: number,
+  cause: unknown
+): number | undefined => {
+  const errcode = getMatrixErrorCode(cause)
+  const serverDelay = errcode === 'M_LIMIT_EXCEEDED' ? getRetryAfterMs(cause) : undefined
+
+  if (isRenewalFailure) {
+    const expBackoff = Math.min(
+      RETRY_INTERVAL * Math.pow(2, consecutiveRenewalFailures - 1),
+      MAX_RENEWAL_BACKOFF_MS
+    )
+
+    return serverDelay !== undefined ? Math.max(expBackoff, serverDelay) : expBackoff
+  }
+
+  return serverDelay !== undefined ? Math.max(RETRY_INTERVAL, serverDelay) : undefined
+}
 
 interface ActiveSyncAttempt {
   controller: AbortController
@@ -54,11 +107,16 @@ export class MatrixClient {
   private _isReady: ExposedPromise<void> = this.createReadiness()
   private txnIdLock: Promise<void> = Promise.resolve()
   private healthListener?: (event: MatrixHealthTransition) => void | Promise<void>
+  private deactivatedListener?: () => void | Promise<void>
 
   public onHealthTransition(
     listener: (event: MatrixHealthTransition) => void | Promise<void>
   ): void {
     this.healthListener = listener
+  }
+
+  public onAccountDeactivated(listener: () => void | Promise<void>): void {
+    this.deactivatedListener = listener
   }
 
   constructor(
@@ -217,7 +275,7 @@ export class MatrixClient {
               await this.healthListener?.({ health: 'ok' })
             }
           },
-          async (error) => {
+          async (error, options) => {
             if (!isCurrent()) {
               return
             }
@@ -231,7 +289,11 @@ export class MatrixClient {
             if (!isCurrent()) {
               return
             }
-            if (wasSettled && !degraded && nextRetries >= IMMEDIATE_POLLING_RETRIES) {
+            if (
+              wasSettled &&
+              !degraded &&
+              (options?.forceDegraded || nextRetries >= IMMEDIATE_POLLING_RETRIES)
+            ) {
               degraded = true
               await this.healthListener?.({ health: 'degraded', reason: 'sync_failing' })
             }
@@ -494,19 +556,20 @@ export class MatrixClient {
     isStartupSettled: () => boolean,
     renewAuthorization: () => Promise<void>,
     onSyncSuccess: (response: MatrixSyncResponse) => void | Promise<void>,
-    onSyncError: (error: unknown) => void | Promise<void>
+    onSyncError: (error: unknown, options?: { forceDegraded?: boolean }) => void | Promise<void>
   ): Promise<void> {
+    let consecutiveRenewalFailures = 0
     // Stop clears the owned retry and wakes this loop without reporting an error.
     while (this.isActive && session === this.session) {
       let syncingRetries = 0
+      let overrideDelayMs: number | undefined
       try {
-        const response = await this.syncWithRenewal(session, isStartupSettled, renewAuthorization)
-        if (!response) {
+        const result = await this.syncWithRenewal(session, isStartupSettled, renewAuthorization)
+        if (!result) {
           return
         }
-        if (this.isActive && session === this.session) {
-          await onSyncSuccess(response)
-        }
+        consecutiveRenewalFailures = 0
+        await this.handlePollSuccess(session, result, onSyncSuccess)
       } catch (error) {
         if (!this.isActive || session !== this.session) {
           return
@@ -514,16 +577,85 @@ export class MatrixClient {
         if (error === WAKE_REFRESH_SENTINEL) {
           continue
         }
-        await onSyncError(error)
-        syncingRetries = this.store.get('pollingRetries')
-        if (this.isActive && session === this.session) {
-          logger.log(`Retry syncing... ${syncingRetries} retries so far`)
+        const outcome = await this.handlePollFailure(
+          session,
+          error,
+          consecutiveRenewalFailures,
+          onSyncError
+        )
+        if (outcome.stop) {
+          return
         }
+        consecutiveRenewalFailures = outcome.consecutiveRenewalFailures
+        syncingRetries = outcome.syncingRetries
+        overrideDelayMs = outcome.overrideDelayMs
       }
       if (!this.isActive || session !== this.session) {
         return
       }
-      await this.waitForNextPoll(interval, syncingRetries)
+      await this.waitForNextPoll(interval, syncingRetries, overrideDelayMs)
+    }
+  }
+
+  private async handlePollSuccess(
+    session: number,
+    result: { response: MatrixSyncResponse; renewed: boolean },
+    onSyncSuccess: (response: MatrixSyncResponse) => void | Promise<void>
+  ): Promise<void> {
+    if (!this.isActive || session !== this.session) {
+      return
+    }
+    await onSyncSuccess(result.response)
+    if (result.renewed && this.isActive && session === this.session) {
+      await this.healthListener?.({ reason: 'token_renewed' })
+    }
+  }
+
+  private async handlePollFailure(
+    session: number,
+    error: unknown,
+    consecutiveRenewalFailures: number,
+    onSyncError: (error: unknown, options?: { forceDegraded?: boolean }) => void | Promise<void>
+  ): Promise<{
+    stop: boolean
+    consecutiveRenewalFailures: number
+    syncingRetries: number
+    overrideDelayMs: number | undefined
+  }> {
+    const isRenewalFailure = isRenewalFailedMarker(error)
+    const cause = isRenewalFailure ? error.cause : error
+
+    if (isRenewalFailure && getMatrixErrorCode(cause) === 'M_USER_DEACTIVATED') {
+      await onSyncError(cause, { forceDegraded: true })
+      if (this.isActive && session === this.session) {
+        this.isActive = false
+        this.cleanupWakeListeners?.()
+        await this.deactivatedListener?.()
+      }
+
+      return {
+        stop: true,
+        consecutiveRenewalFailures,
+        syncingRetries: 0,
+        overrideDelayMs: undefined
+      }
+    }
+
+    await onSyncError(cause, { forceDegraded: isRenewalFailure })
+    const syncingRetries = this.store.get('pollingRetries')
+    const nextRenewalFailures = isRenewalFailure
+      ? consecutiveRenewalFailures + 1
+      : consecutiveRenewalFailures
+    const overrideDelayMs = computeRetryDelayMs(isRenewalFailure, nextRenewalFailures, cause)
+    if (this.isActive && session === this.session) {
+      logger.log(`Retry syncing... ${syncingRetries} retries so far`)
+    }
+
+    return {
+      stop: false,
+      consecutiveRenewalFailures: nextRenewalFailures,
+      syncingRetries,
+      overrideDelayMs
     }
   }
 
@@ -531,38 +663,52 @@ export class MatrixClient {
     session: number,
     isStartupSettled: () => boolean,
     renewAuthorization: () => Promise<void>
-  ): Promise<MatrixSyncResponse | undefined> {
+  ): Promise<{ response: MatrixSyncResponse; renewed: boolean } | undefined> {
     try {
-      return await this.sync(isStartupSettled())
+      const response = await this.sync(isStartupSettled())
+
+      return { response, renewed: false }
     } catch (error) {
       if (
-        (error as { errcode?: string })?.errcode !== 'M_UNKNOWN_TOKEN' ||
+        getMatrixErrorCode(error) !== 'M_UNKNOWN_TOKEN' ||
         !this.isActive ||
         session !== this.session
       ) {
         throw error
       }
-      await renewAuthorization()
-      if (!this.isActive || session !== this.session) {
-        return undefined
-      }
-      await this.healthListener?.({ reason: 'token_renewed' })
+      try {
+        await renewAuthorization()
+        if (!this.isActive || session !== this.session) {
+          return undefined
+        }
+        const response = await this.sync(isStartupSettled())
 
-      return this.sync(isStartupSettled())
+        return { response, renewed: true }
+      } catch (renewalError) {
+        const marker: RenewalFailedMarker = {
+          [RENEWAL_FAILED_SYMBOL]: true,
+          cause: renewalError
+        }
+        throw marker
+      }
     }
   }
 
-  private async waitForNextPoll(interval: number, syncingRetries: number): Promise<void> {
+  private async waitForNextPoll(
+    interval: number,
+    syncingRetries: number,
+    overrideDelayMs?: number
+  ): Promise<void> {
+    const delayMs =
+      overrideDelayMs ??
+      (syncingRetries >= IMMEDIATE_POLLING_RETRIES ? RETRY_INTERVAL + interval : interval)
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(
-        () => {
-          if (this.pollingRetry?.timer === timer) {
-            this.pollingRetry = undefined
-          }
-          resolve()
-        },
-        syncingRetries >= IMMEDIATE_POLLING_RETRIES ? RETRY_INTERVAL + interval : interval
-      )
+      const timer = setTimeout(() => {
+        if (this.pollingRetry?.timer === timer) {
+          this.pollingRetry = undefined
+        }
+        resolve()
+      }, delayMs)
       this.pollingRetry = { timer, complete: resolve }
     })
   }
