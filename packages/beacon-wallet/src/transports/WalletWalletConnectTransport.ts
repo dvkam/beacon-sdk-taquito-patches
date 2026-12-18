@@ -699,6 +699,23 @@ export class WalletWalletConnectTransport extends Transport<
 
     const requiredTezos = params.requiredNamespaces?.[TEZOS_NAMESPACE]
     const optionalTezos = params.optionalNamespaces?.[TEZOS_NAMESPACE]
+    const unsupportedRequired = (requiredTezos?.methods ?? []).filter(
+      (method) => !DEFAULT_METHODS.includes(method)
+    )
+    if (unsupportedRequired.length > 0) {
+      const signClient = await this.ensureSignClient()
+      if (generation === this.generation) {
+        await signClient.reject({
+          id: proposalId,
+          reason: {
+            code: 5101,
+            message: `Unsupported required methods: ${unsupportedRequired.join(', ')}`
+          }
+        })
+      }
+
+      return
+    }
     const hasBeaconSdkVersion = Boolean(params.sessionProperties?.beacon_sdk_version)
 
     const pending: PendingProposal = {
@@ -935,8 +952,12 @@ export class WalletWalletConnectTransport extends Transport<
         id: pending.proposalId,
         reason: approvalPayload.reason
       })
-
-      return
+      for (const [id, entry] of this.pendingByBeaconId) {
+        if (entry === pending) {
+          this.pendingByBeaconId.delete(id)
+        }
+      }
+      throw new Error(approvalPayload.reason.message)
     }
 
     const { accounts, methods, events, sessionProperties } = approvalPayload

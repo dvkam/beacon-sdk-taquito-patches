@@ -1140,7 +1140,7 @@ describe('WalletWalletConnectTransport', () => {
     await transport.doClientCleanup()
   })
 
-  it('rejects proposals with unsupported or ungranted required methods', async () => {
+  it('rejects proposals with unsupported required methods immediately and throws on ungranted required methods', async () => {
     const transport = await createTransport()
     await transport.connect()
 
@@ -1166,6 +1166,33 @@ describe('WalletWalletConnectTransport', () => {
       }
     })
 
+    expect(received).toHaveLength(0)
+    expect(currentSignClient.approve).not.toHaveBeenCalled()
+    expect(currentSignClient.reject).toHaveBeenCalledWith({
+      id: 202,
+      reason: {
+        code: 5101,
+        message: expect.stringContaining('tezos_unsupported_required')
+      }
+    })
+
+    await currentSignClient.trigger('session_proposal', {
+      id: 203,
+      params: {
+        proposer: {
+          publicKey: hexPk('f'),
+          metadata: { name: 'Requires Sign dApp', url: 'https://dapp.example', icons: [] }
+        },
+        requiredNamespaces: {
+          tezos: {
+            chains: ['tezos:mainnet'],
+            methods: ['tezos_getAccounts', 'tezos_sign'],
+            events: []
+          }
+        }
+      }
+    })
+
     const req = received[0] as PermissionRequest
     const response: PermissionResponse = {
       id: req.id,
@@ -1176,16 +1203,14 @@ describe('WalletWalletConnectTransport', () => {
       appMetadata: { senderId: 'wallet-sender', name: 'Test Wallet' },
       publicKey: pk,
       network: { type: NetworkType.MAINNET },
-      scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+      scopes: [PermissionScope.OPERATION_REQUEST]
     }
-    await transport.send(await serializer.serialize(response))
-
-    expect(currentSignClient.approve).not.toHaveBeenCalled()
+    await expect(transport.send(await serializer.serialize(response))).rejects.toThrow(/tezos_sign/)
     expect(currentSignClient.reject).toHaveBeenCalledWith({
-      id: 202,
+      id: 203,
       reason: {
         code: 5101,
-        message: expect.stringContaining('tezos_unsupported_required')
+        message: expect.stringContaining('tezos_sign')
       }
     })
 
