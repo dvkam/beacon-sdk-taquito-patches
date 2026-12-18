@@ -6,7 +6,11 @@ import { isMobileOS } from '../../utils/platform'
 import { ToastProps } from '../../ui/common'
 import { runUICallback } from '../../utils/callback'
 import { ButtonIcon } from '../button-icon/button-icon'
-import { useBeaconUiAction, useBeaconUiHandler } from '../../actions/useBeaconUiAction'
+import {
+  BeaconUiSurfaceOpen,
+  useBeaconUiAction,
+  useBeaconUiHandler
+} from '../../actions/useBeaconUiAction'
 import { useDrag } from './hooks/useDrag'
 
 const ToastActionButton: React.FC<{ index: number; label: string; onAction: () => void }> = ({
@@ -19,6 +23,22 @@ const ToastActionButton: React.FC<{ index: number; label: string; onAction: () =
   return (
     <div className="toast-action-button" {...bind}>
       {label}
+    </div>
+  )
+}
+
+const OpenWalletButton: React.FC<{ onOpen: () => void }> = ({ onOpen }) => {
+  const { ui } = getBeaconMessages()
+  const bind = useBeaconUiAction(
+    'custom',
+    { type: 'toast/openWallet' },
+    () => runUICallback(onOpen, 'Toast', 'openWalletAction'),
+    { label: ui.openWallet }
+  )
+
+  return (
+    <div className="toast-action-button" {...bind}>
+      {ui.openWallet}
     </div>
   )
 }
@@ -65,7 +85,7 @@ function parseWallet(
 }
 
 export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
-  const { ui, dapp, aria } = getBeaconMessages()
+  const { dapp, aria } = getBeaconMessages()
   const [showMoreInfo, setShowMoreInfo] = useState<boolean>(true)
   const hasWalletObject = /\{\{\s*wallet\s*\}\}/.test(props.label) && Boolean(props.walletInfo)
   const localizedSentPrefix = dapp.requestSent.replace(/\{\{\s*wallet\s*\}\}/g, '').trim()
@@ -91,12 +111,6 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
     { enabled: props.open && !isMobile }
   )
   const dragProps = useDrag(props.open, [x, y], !isMobile)
-  const openWallet = useBeaconUiAction(
-    'custom',
-    { type: 'toast/openWallet' },
-    () => runUICallback(() => props.openWalletAction?.(), 'Toast', 'openWalletAction'),
-    { enabled: !isMobile && Boolean(props.openWalletAction), label: ui.openWallet }
-  )
 
   useEffect(() => {
     if (!isRequestSentToast) {
@@ -138,66 +152,65 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
     .join('. ')
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      aria-atomic="true"
-      aria-label={resolvedAnnouncement}
-      onAnimationEnd={handleAnimationEnd}
-      style={{
-        transform: `translate3d(${x}px, ${y}px, 0)`,
-        touchAction: 'none',
-        // If the toast is open and the entrance animation is complete, remove inline animation
-        // so that drag transforms take effect. Otherwise (e.g. toast is closing) let CSS handle it.
-        animation: props.open && animationEnded ? 'none' : undefined
-      }}
-      className={props.open ? 'toast-wrapper-show' : 'toast-wrapper-hide'}
-      {...dragProps}
-    >
-      <div className="toast-header">
-        <Loader />
-        {hasWalletObject && props.walletInfo ? (
-          <div className="toast-content">{parseWallet(props.label, props.walletInfo)}</div>
-        ) : (
-          <p className="toast-label toast-content">{props.label}</p>
-        )}
+    <BeaconUiSurfaceOpen.Provider value={props.open}>
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        aria-label={resolvedAnnouncement}
+        onAnimationEnd={handleAnimationEnd}
+        style={{
+          transform: `translate3d(${x}px, ${y}px, 0)`,
+          touchAction: 'none',
+          // If the toast is open and the entrance animation is complete, remove inline animation
+          // so that drag transforms take effect. Otherwise (e.g. toast is closing) let CSS handle it.
+          animation: props.open && animationEnded ? 'none' : undefined
+        }}
+        className={props.open ? 'toast-wrapper-show' : 'toast-wrapper-hide'}
+        {...dragProps}
+      >
+        <div className="toast-header">
+          <Loader />
+          {hasWalletObject && props.walletInfo ? (
+            <div className="toast-content">{parseWallet(props.label, props.walletInfo)}</div>
+          ) : (
+            <p className="toast-label toast-content">{props.label}</p>
+          )}
 
-        {!isMobile && props.openWalletAction && (
-          <div className="toast-action-button" {...openWallet}>
-            {ui.openWallet}
+          {!isMobile && props.openWalletAction && (
+            <OpenWalletButton onOpen={props.openWalletAction} />
+          )}
+
+          <ButtonIcon
+            ariaLabel={aria.closeToast}
+            action={{ type: 'toast/close' }}
+            onAction={props.onClickClose}
+          >
+            <CloseIcon />
+          </ButtonIcon>
+        </div>
+
+        {props.actions && showMoreInfo && (
+          <div className="toast-body">
+            {props.actions.map((action, index) => (
+              <div key={index} className="toast-action-wrapper">
+                <p className={`toast-action-label ${action.isBold ? 'toast-action-bold' : ''}`}>
+                  {action.text}
+                </p>
+                {action.actionText && (
+                  <ToastActionButton
+                    index={index}
+                    label={action.actionText}
+                    onAction={() =>
+                      runUICallback(() => action.actionCallback?.(), 'Toast', 'actionCallback')
+                    }
+                  />
+                )}
+              </div>
+            ))}
           </div>
         )}
-
-        <ButtonIcon
-          ariaLabel={aria.closeToast}
-          action={{ type: 'toast/close' }}
-          enabled={props.open}
-          onAction={props.onClickClose}
-        >
-          <CloseIcon />
-        </ButtonIcon>
       </div>
-
-      {props.actions && showMoreInfo && (
-        <div className="toast-body">
-          {props.actions.map((action, index) => (
-            <div key={index} className="toast-action-wrapper">
-              <p className={`toast-action-label ${action.isBold ? 'toast-action-bold' : ''}`}>
-                {action.text}
-              </p>
-              {action.actionText && (
-                <ToastActionButton
-                  index={index}
-                  label={action.actionText}
-                  onAction={() =>
-                    runUICallback(() => action.actionCallback?.(), 'Toast', 'actionCallback')
-                  }
-                />
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    </BeaconUiSurfaceOpen.Provider>
   )
 }

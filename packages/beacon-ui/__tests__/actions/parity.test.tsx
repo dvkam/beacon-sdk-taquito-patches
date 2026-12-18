@@ -456,6 +456,36 @@ describe('every UI action is the same through the DOM and through dispatchBeacon
     }
   })
 
+  test('no control accepts a dispatch while the alert fades out', { timeout: 60_000 }, async () => {
+    // closeToast unmounts the toast at once; only the alert keeps its controls for 300 ms.
+    for (const scenario of scenarios.filter((candidate) => candidate.name !== 'toast')) {
+      await start(scenario)
+      const available = getBeaconUiState()
+        .actions.filter((entry) => entry.enabled)
+        .map((entry) => concrete(entry.action))
+      await act(async () => {
+        closeAlert()
+      })
+      effects.length = 0
+
+      const listed = getBeaconUiState().actions
+      expect(listed.length, `${scenario.name}: alert already unmounted`).toBeGreaterThan(0)
+      expect(
+        listed.filter((entry) => entry.enabled).map((entry) => actionKey(entry.action)),
+        scenario.name
+      ).toEqual([])
+      for (const action of available) {
+        await act(async () => {
+          expect(dispatchBeaconUiAction(action), `${scenario.name}: ${actionKey(action)}`).toBe(
+            false
+          )
+        })
+      }
+      await settle()
+      expect(effects, scenario.name).toEqual([])
+    }
+  })
+
   test('the scenarios exercise every action type', () => {
     if (process.env.BEACON_UI_PARITY_REPORT) {
       console.info(`parity comparisons: ${comparisons.length}\n${comparisons.join('\n')}`)

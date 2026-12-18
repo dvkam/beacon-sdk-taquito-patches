@@ -9,7 +9,6 @@ interface ButtonIconProps {
   children: React.ReactNode
   className?: string
   ariaLabel?: string
-  enabled?: boolean
 }
 
 export const ButtonIcon: React.FC<ButtonIconProps> = ({
@@ -17,10 +16,9 @@ export const ButtonIcon: React.FC<ButtonIconProps> = ({
   onAction,
   children,
   className = '',
-  ariaLabel,
-  enabled
+  ariaLabel
 }) => {
-  const bind = useBeaconUiAction('custom', action, onAction, { label: ariaLabel, enabled })
+  const bind = useBeaconUiAction('custom', action, onAction, { label: ariaLabel })
 
   return (
     <div className={`button-icon ${className}`} aria-label={ariaLabel} {...bind}>

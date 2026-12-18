@@ -1,10 +1,23 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from 'react'
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type MouseEvent
+} from 'react'
 import {
   actionKey,
   dispatchBeaconUiAction,
   registerBeaconUiAction,
   type BeaconUiAction
 } from './registry'
+
+/**
+ * Whether the alert or toast around a control is open. A surface stays mounted with open=false
+ * while it fades out; every control inside it is disabled then, whatever its own `enabled` says.
+ */
+export const BeaconUiSurfaceOpen = createContext(true)
 
 interface ActionOptions {
   /** A disabled control stays listed in the state but ignores dispatches. Default true. */
@@ -15,13 +28,16 @@ interface ActionOptions {
 
 /**
  * Register what `action` does while the calling component is mounted. Use directly for input
- * that has no single element, such as Tab inside the alert.
+ * that has no single element, such as Tab inside the alert. Returns whether the action is
+ * enabled: the `enabled` option, and false inside a closed {@link BeaconUiSurfaceOpen}.
  */
 export const useBeaconUiHandler = (
   action: BeaconUiAction,
   run: (action: BeaconUiAction) => unknown,
-  { enabled = true, label }: ActionOptions = {}
-): void => {
+  options: ActionOptions = {}
+): boolean => {
+  const { label } = options
+  const enabled = useContext(BeaconUiSurfaceOpen) && (options.enabled ?? true)
   const latest = useRef({ action, run })
   useLayoutEffect(() => {
     latest.current = { action, run }
@@ -37,6 +53,8 @@ export const useBeaconUiHandler = (
       }),
     [key, label, enabled]
   )
+
+  return enabled
 }
 
 interface NativeButtonProps {
@@ -75,8 +93,7 @@ export const useBeaconUiAction = <K extends keyof ElementKinds>(
   run: (action: BeaconUiAction) => unknown,
   options: ActionOptions = {}
 ): ElementKinds[K] => {
-  useBeaconUiHandler(action, run, options)
-  const enabled = options.enabled ?? true
+  const enabled = useBeaconUiHandler(action, run, options)
   const dataAttr = actionKey(action)
   const kinds: { [P in keyof ElementKinds]: () => ElementKinds[P] } = {
     button: () => ({
