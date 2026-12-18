@@ -6,8 +6,9 @@ import { decodeBase58, encodeBase58 } from './utils/base58'
 const largePayloadBytes = 1024
 const checksumBytes = 4
 const largeWireDigits = Math.ceil(((largePayloadBytes + checksumBytes) * 8) / Math.log2(58))
-// Cap decoded wire strings at 1 MiB (~745 KiB JSON) to bound O(n^2) Base58 decode cost on untrusted input.
+// Cap serialized/decoded wire strings at 1 MiB (~750 KiB JSON) to bound O(n^2) Base58 cost on untrusted input.
 const maxEncodedLength = 1024 * 1024
+const maxSerializedBytes = Math.floor((maxEncodedLength * Math.log2(58)) / 8) - checksumBytes
 
 function checksum(payload: Uint8Array): Buffer {
   const view =
@@ -33,6 +34,9 @@ export class Serializer {
     const str = JSON.stringify(message)
 
     const bytes = Buffer.from(str)
+    if (bytes.length > maxSerializedBytes) {
+      throw new Error(`Serialized payload exceeds maximum size of ${maxSerializedBytes} bytes`)
+    }
     if (bytes.length < largePayloadBytes) {
       return bs58check.encode(bytes)
     }

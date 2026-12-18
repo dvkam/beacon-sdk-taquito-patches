@@ -61,6 +61,11 @@ describe('Beacon message serialization', () => {
     await expect(serializer.deserialize(oversized)).rejects.toThrow(/maximum length/i)
   })
 
+  it('rejects oversized payloads before encoding so serialize and deserialize bounds stay symmetric', async () => {
+    const oversizedMessage = { payload: 'x'.repeat(800 * 1024) }
+    await expect(serializer.serialize(oversizedMessage)).rejects.toThrow(/maximum size/i)
+  })
+
   it('encodes and decodes large operation requests faster than the legacy codec', async () => {
     const message = {
       type: 'operation_request',
