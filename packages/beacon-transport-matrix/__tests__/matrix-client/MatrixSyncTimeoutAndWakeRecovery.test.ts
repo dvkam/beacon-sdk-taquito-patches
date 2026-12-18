@@ -355,7 +355,7 @@ describe('Matrix /sync client-side fetch timeout and wake/visibility recovery (I
   })
 
   describe('MatrixClient half-open /sync timeout and wake/visibility recovery', () => {
-    it('aborts a half-open long-poll /sync after 40000ms, counts repeated timeouts toward degraded health and 5000ms backoff, and recovers when a retry succeeds', async () => {
+    it('aborts a half-open long-poll /sync after 100000ms, counts repeated timeouts toward degraded health and 5000ms backoff, and recovers when a retry succeeds', async () => {
       let syncCallCount = 0
       const fetchMock = vi.fn(
         async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -368,7 +368,7 @@ describe('Matrix /sync client-side fetch timeout and wake/visibility recovery (I
             if (syncCallCount === 1) {
               return Response.json({ next_batch: 'batch-1', rooms: {} })
             }
-            // Calls 2, 3, 4: 3 consecutive half-open long-polls that hang until their 40000ms client timeout
+            // Calls 2, 3, 4: 3 consecutive half-open long-polls that hang until their 100000ms client timeout
             if (syncCallCount <= 4) {
               return new Promise<Response>((_resolve, reject) => {
                 init?.signal?.addEventListener(
@@ -435,8 +435,8 @@ describe('Matrix /sync client-side fetch timeout and wake/visibility recovery (I
         await flushMicrotasks()
         expect(syncCallCount).toBe(2)
 
-        // Timeout 1 (Call 2): aborts at 40000ms and retries immediately (nested timer tick 1ms -> Call 3)
-        await vi.advanceTimersByTimeAsync(39_999)
+        // Timeout 1 (Call 2): aborts at 100000ms and retries immediately (nested timer tick 1ms -> Call 3)
+        await vi.advanceTimersByTimeAsync(99_999)
         expect(syncCallCount).toBe(2)
         await vi.advanceTimersByTimeAsync(1)
         await flushMicrotasks()
@@ -445,16 +445,16 @@ describe('Matrix /sync client-side fetch timeout and wake/visibility recovery (I
         expect(syncCallCount).toBe(3)
         expect(healthTransitions).toEqual([])
 
-        // Timeout 2 (Call 3): aborts at 40000ms and retries immediately (nested timer tick 1ms -> Call 4)
-        await vi.advanceTimersByTimeAsync(40_000)
+        // Timeout 2 (Call 3): aborts at 100000ms and retries immediately (nested timer tick 1ms -> Call 4)
+        await vi.advanceTimersByTimeAsync(100_000)
         await flushMicrotasks()
         await vi.advanceTimersByTimeAsync(1)
         await flushMicrotasks()
         expect(syncCallCount).toBe(4)
         expect(healthTransitions).toEqual([])
 
-        // Timeout 3 (Call 4): aborts at 40000ms, transitions health to degraded, and enters 5000ms backoff
-        await vi.advanceTimersByTimeAsync(40_000)
+        // Timeout 3 (Call 4): aborts at 100000ms, transitions health to degraded, and enters 5000ms backoff
+        await vi.advanceTimersByTimeAsync(100_000)
         await flushMicrotasks()
         expect(healthTransitions).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
         await vi.advanceTimersByTimeAsync(4_999)

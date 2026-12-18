@@ -31,6 +31,9 @@ const RETRY_INTERVAL = 5000
 const MAX_RENEWAL_BACKOFF_MS = 300_000
 // Upper bound for a wait the server asks for. Synapse asks for about 321 s after repeated logins.
 const MAX_RETRY_AFTER_MS = 3_600_000
+// How long the relay may hold an idle /sync. The relays sit behind Cloudflare, which ends a
+// proxied request after 100 seconds; the client-side timeout adds a 10 second grace.
+const LONG_POLL_TIMEOUT_MS = 90_000
 const MIN_WAKE_SYNC_AGE_MS = 1000
 
 const getMatrixErrorCode = (error: unknown): string | undefined => {
@@ -287,7 +290,7 @@ export class MatrixClient {
             await this.store.update({
               isRunning: true,
               syncToken: pollingResponse.next_batch,
-              pollingTimeout: 30000,
+              pollingTimeout: LONG_POLL_TIMEOUT_MS,
               pollingRetries: 0,
               rooms: MatrixRoom.fromSync(pollingResponse.rooms)
             })
