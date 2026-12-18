@@ -1590,6 +1590,25 @@ export class WalletClient extends Client {
       throw new Error(`Unknown peer senderId: "${peerSenderId}"`)
     }
 
+    const requestMessage: ChangeAccountRequest = {
+      id: await generateGUID(),
+      version: '2',
+      senderId: await getSenderId(await this.beaconId),
+      type: BeaconMessageType.ChangeAccountRequest,
+      walletType,
+      address,
+      ...(account.publicKey ? { publicKey: account.publicKey } : {}),
+      network: account.network,
+      scopes: account.scopes,
+      ...(account.threshold ? { threshold: account.threshold } : {}),
+      ...(account.verificationType ? { verificationType: account.verificationType } : {}),
+      ...(account.notification ? { notification: account.notification } : {})
+    }
+
+    const serialized = await new Serializer().serialize(requestMessage)
+    const transport = await this.getTransportForPeer(peer)
+    await transport.send(serialized, peer)
+
     const appMetadata = await this.appMetadataManager.getAppMetadata(peerSenderId)
     if (appMetadata) {
       const permissions = await this.permissionManager.getPermissions()
@@ -1619,25 +1638,6 @@ export class WalletClient extends Client {
       await this.permissionManager.addPermission(permission)
       await this.emitPermissionsUpdated()
     }
-
-    const requestMessage: ChangeAccountRequest = {
-      id: await generateGUID(),
-      version: '2',
-      senderId: await getSenderId(await this.beaconId),
-      type: BeaconMessageType.ChangeAccountRequest,
-      walletType,
-      address,
-      ...(account.publicKey ? { publicKey: account.publicKey } : {}),
-      network: account.network,
-      scopes: account.scopes,
-      ...(account.threshold ? { threshold: account.threshold } : {}),
-      ...(account.verificationType ? { verificationType: account.verificationType } : {}),
-      ...(account.notification ? { notification: account.notification } : {})
-    }
-
-    const serialized = await new Serializer().serialize(requestMessage)
-    const transport = await this.getTransportForPeer(peer)
-    await transport.send(serialized, peer)
   }
 
   public subscribeToPeers(listener: (event: WalletPeerEvent) => void): () => void {
