@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useState } from 'react'
 import { getBeaconDirection, resolveBeaconLang, subscribeBeaconI18n } from '@ecadlabs/beacon-types'
@@ -182,7 +183,10 @@ const createToast = (config: ToastConfig) => {
 
   initDone = true
   // Render the Toast synchronously into the container within the Shadow DOM
-  createRoot(container).render(<ToastRoot {...config} />)
+  const root = createRoot(container)
+  flushSync(() => {
+    root.render(<ToastRoot {...config} />)
+  })
 }
 
 const openToast = (config: ToastConfig) => {

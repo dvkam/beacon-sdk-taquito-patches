@@ -8,6 +8,7 @@ import { ChromeStorage } from './storage/ChromeStorage'
 import { LocalStorage } from './storage/LocalStorage'
 import { getStorage } from './storage/getStorage'
 import { Serializer } from './Serializer'
+import { SerializerSizeLimitError } from './errors/SerializerSizeLimitError'
 // import { RequestEncryptPayloadInput } from './types/RequestEncryptPayloadInput'
 import { ClientOptions } from './clients/client/ClientOptions'
 import { SDK_VERSION, BEACON_VERSION } from './constants'
@@ -130,7 +131,16 @@ export { SDK_VERSION, BEACON_VERSION }
 export { getSenderId, getAccountIdentifier, windowRef, MultiTabChannel, observeMultiTabChannel }
 
 // Others
-export { Serializer, InternalLogger, Logger, setLogger, getLogger, reportDiagnostic }
+export {
+  Serializer,
+  SerializerSizeLimitError,
+  InternalLogger,
+  Logger,
+  setLogger,
+  getLogger,
+  reportDiagnostic
+}
+export type { SerializerSizeLimitOperation } from './errors/SerializerSizeLimitError'
 export type { LoggerDiagnostic, LoggerInterface } from './utils/Logger'
 
 export { PendingPairingRequests } from './transports/clients/PendingPairingRequests'

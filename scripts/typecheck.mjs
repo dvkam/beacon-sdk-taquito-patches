@@ -1,6 +1,7 @@
-import { spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { availableParallelism } from 'node:os'
 import { dirname, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
@@ -99,29 +100,74 @@ function checkCoverage() {
   )
 }
 
+function runTsc(tscBin, config) {
+  return new Promise((resolveResult) => {
+    const child = spawn(
+      process.execPath,
+      [tscBin, '--noEmit', '--pretty', 'false', '--project', config],
+      { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }
+    )
+    const stdout = []
+    const stderr = []
+    child.stdout.on('data', (chunk) => stdout.push(chunk))
+    child.stderr.on('data', (chunk) => stderr.push(chunk))
+    child.on('error', (error) => {
+      resolveResult({
+        config,
+        status: 2,
+        stdout: Buffer.concat(stdout).toString('utf8'),
+        stderr: `${Buffer.concat(stderr).toString('utf8')}\n${error.message}`
+      })
+    })
+    child.on('close', (code, signal) => {
+      resolveResult({
+        config,
+        status: code ?? (signal ? 2 : 0),
+        signal,
+        stdout: Buffer.concat(stdout).toString('utf8'),
+        stderr: Buffer.concat(stderr).toString('utf8')
+      })
+    })
+  })
+}
+
+async function runConfigsParallel(configs) {
+  const tscBin = require.resolve('typescript/bin/tsc')
+  const requestedConcurrency = Number.parseInt(process.env.BEACON_TYPECHECK_CONCURRENCY ?? '', 10)
+  const concurrency =
+    Number.isInteger(requestedConcurrency) && requestedConcurrency > 0
+      ? requestedConcurrency
+      : Math.max(1, Math.min(availableParallelism(), 4))
+
+  let nextIndex = 0
+  let failedStatus = 0
+
+  async function worker() {
+    while (failedStatus === 0 && nextIndex < configs.length) {
+      const config = configs[nextIndex++]
+      const result = await runTsc(tscBin, config)
+      console.log(`Typechecking ${config}`)
+      if (result.stdout) process.stdout.write(result.stdout)
+      if (result.stderr) process.stderr.write(result.stderr)
+      if (result.status !== 0 && failedStatus === 0) {
+        if (result.signal) console.error(result.signal)
+        failedStatus = result.status || 2
+      }
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, configs.length) }, () => worker()))
+
+  if (failedStatus !== 0) {
+    process.exit(failedStatus)
+  }
+}
+
 try {
   checkCoverage()
   if (requested !== 'coverage') {
     const configs = requested === 'all' ? Object.values(groups).flat() : groups[requested]
-    for (const config of configs) {
-      console.log(`Typechecking ${config}`)
-      const result = spawnSync(
-        process.execPath,
-        [
-          require.resolve('typescript/bin/tsc'),
-          '--noEmit',
-          '--pretty',
-          'false',
-          '--project',
-          config
-        ],
-        { cwd: root, stdio: 'inherit' }
-      )
-      if (result.error || result.signal || result.status !== 0) {
-        if (result.error || result.signal) console.error(result.error?.message || result.signal)
-        process.exit(result.status || 2)
-      }
-    }
+    await runConfigsParallel(configs)
   }
 } catch (error) {
   console.error(`Typecheck failed: ${error.message}`)

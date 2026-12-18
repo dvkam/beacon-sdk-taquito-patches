@@ -140,11 +140,26 @@ export async function openCryptobox(
   const kxSelfPrivateKey = convertSecretKeyToX25519(Buffer.from(privateKey)) // Secret bytes to scalar bytes
   const kxSelfPublicKey = convertPublicKeyToX25519(Buffer.from(publicKey)) // Secret bytes to scalar bytes
 
-  const bytesPayload =
-    typeof encryptedPayload === 'string' ? encode(encryptedPayload) : encryptedPayload
+  let bytesPayload: Uint8Array
+  if (typeof encryptedPayload === 'string') {
+    if (encryptedPayload.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(encryptedPayload)) {
+      throw new Error('Decryption failed')
+    }
+    bytesPayload = Buffer.from(encryptedPayload, 'hex')
+  } else {
+    bytesPayload = encryptedPayload
+  }
 
-  const epk = bytesPayload.slice(0, 32)
-  const ciphertext = bytesPayload.slice(32)
+  // A sealed box is a 32-byte ephemeral public key followed by the box, which is at least
+  // the 16-byte MAC. Callers pre-filter channel-opening payloads at secretbox_NONCEBYTES +
+  // secretbox_MACBYTES (40 bytes), so 40-47 byte payloads reach this check and are rejected
+  // here with the same error as a failed decryption.
+  if (bytesPayload.length < 32 + secretbox_MACBYTES) {
+    throw new Error('Decryption failed')
+  }
+
+  const epk = bytesPayload.subarray(0, 32)
+  const ciphertext = bytesPayload.subarray(32)
 
   const state = new BLAKE2b(24)
   const nonce = state.update(epk, 32).update(kxSelfPublicKey, 32).digest()
