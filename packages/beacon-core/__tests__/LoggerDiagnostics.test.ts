@@ -168,15 +168,23 @@ it('observes rejected asynchronous diagnostic sinks and preserves the original f
   }
 })
 
-it('shares active logger and debug state on globalThis across module instances', () => {
+it('shares the active logger and debug flag with a second copy of the module', async () => {
+  // A page can load the CJS and ESM builds side by side; each gets its own module state.
+  vi.resetModules()
+  const copy = await import('../src')
+  expect(copy.setLogger).not.toBe(setLogger)
+
   const sink = makeSink()
   setLogger(sink)
   setDebugEnabled(true)
+  new copy.Logger('Copy').log('method', 'from the copy')
+  expect(sink.log).toHaveBeenCalledExactlyOnceWith('Copy', 'method', ['from the copy'])
+  expect(copy.getDebugEnabled()).toBe(true)
 
-  const host = globalThis as Record<symbol, unknown>
-  expect(host[Symbol.for('@ecadlabs/beacon-sdk/logger-state')]).toEqual({ logger: sink })
-  expect(host[Symbol.for('@ecadlabs/beacon-sdk/debug-state')]).toEqual({
-    debug: true,
-    explicit: true
-  })
+  const copySink = makeSink()
+  copy.setLogger(copySink)
+  copy.setDebugEnabled(false)
+  new Logger('Original').warn('method', 'from the original')
+  expect(copySink.warn).toHaveBeenCalledExactlyOnceWith('Original', 'method', ['from the original'])
+  expect(getDebugEnabled()).toBe(false)
 })
