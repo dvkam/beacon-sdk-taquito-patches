@@ -168,10 +168,15 @@ it('observes rejected asynchronous diagnostic sinks and preserves the original f
   }
 })
 
-it('shares active logger state on globalThis across module instances', () => {
+it('shares active logger and debug state on globalThis across module instances', () => {
   const sink = makeSink()
   setLogger(sink)
+  setDebugEnabled(true)
 
   const host = globalThis as Record<symbol, unknown>
   expect(host[Symbol.for('@ecadlabs/beacon-sdk/logger-state')]).toEqual({ logger: sink })
+  expect(host[Symbol.for('@ecadlabs/beacon-sdk/debug-state')]).toEqual({
+    debug: true,
+    explicit: true
+  })
 })
