@@ -5,6 +5,8 @@ interface BeaconDebugSharedState {
   explicit: boolean
 }
 
+// Unversioned on purpose, like the logger key: all copies of beacon-core on the page share
+// one debug flag. Only add fields to this shape.
 const DEBUG_GLOBAL_SYMBOL = Symbol.for('@ecadlabs/beacon-sdk/debug-state')
 
 const getSharedDebugState = (): BeaconDebugSharedState => {

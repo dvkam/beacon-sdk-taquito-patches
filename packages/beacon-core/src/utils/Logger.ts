@@ -108,6 +108,9 @@ interface BeaconLoggerSharedState {
   logger: LoggerInterface
 }
 
+// The key has no version on purpose, like the i18n and color-mode keys: every copy of
+// beacon-core on the page, of any version, should share one logger. Only add fields to
+// this shape; renaming or removing one breaks copies that read it.
 const LOGGER_GLOBAL_SYMBOL = Symbol.for('@ecadlabs/beacon-sdk/logger-state')
 
 const getSharedLoggerState = (): BeaconLoggerSharedState => {
