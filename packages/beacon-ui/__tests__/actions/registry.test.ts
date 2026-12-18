@@ -82,6 +82,36 @@ describe('beacon UI action registry', () => {
     expect(getBeaconUiState().actions).toEqual([])
   })
 
+  test('one caller cannot change the state another caller reads', () => {
+    const action = { type: 'pairing/selectWallet' as const, walletId: 'a' }
+    const off = registerBeaconUiAction({ action, label: 'A', enabled: true, run: vi.fn() })
+    const first = getBeaconUiState()
+
+    expect(() => {
+      first.alert.open = true
+    }).toThrow(TypeError)
+    expect(() => {
+      first.actions.pop()
+    }).toThrow(TypeError)
+    expect(() => {
+      first.actions[0]!.enabled = false
+    }).toThrow(TypeError)
+    expect(() => {
+      Object.assign(first.actions[0]!.action, { walletId: 'b' })
+    }).toThrow(TypeError)
+
+    expect(getBeaconUiState()).toEqual({
+      alert: { open: false },
+      toast: { open: false },
+      actions: [
+        { action: { type: 'pairing/selectWallet', walletId: 'a' }, label: 'A', enabled: true }
+      ]
+    })
+    // The registered action object stays the caller's own.
+    expect(Object.isFrozen(action)).toBe(false)
+    off()
+  })
+
   test('a throwing control is reported, not rethrown into the DOM handler', () => {
     const off = registerBeaconUiAction({
       action: { type: 'toast/close' },

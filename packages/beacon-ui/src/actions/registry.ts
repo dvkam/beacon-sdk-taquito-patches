@@ -4,7 +4,7 @@ import { runUICallback } from '../utils/callback'
  * Everything a person can do in the Beacon alert and toast, as data.
  *
  * DOM handlers call {@link dispatchBeaconUiAction} with one of these and nothing else, so a
- * host app, a test or an agent that dispatches the same action runs the same code path.
+ * host app, an assistive tool or test that dispatches the same action runs the same code path.
  */
 export type BeaconUiAction =
   | { type: 'alert/close' }
@@ -136,7 +136,12 @@ const current = (key: string): Registration | undefined => {
   return stack?.[stack.length - 1]
 }
 
-/** What a person would see: open surfaces and the controls they can use. */
+/**
+ * What a person would see: open surfaces and the controls they can use.
+ *
+ * Every caller and subscriber gets the same snapshot until the next change, so it is frozen,
+ * nested objects included.
+ */
 export const getBeaconUiState = (): BeaconUiState => {
   const state = shared()
   if (!state.snapshot) {
@@ -146,10 +151,20 @@ export const getBeaconUiState = (): BeaconUiState => {
       .forEach((key) => {
         const top = current(key)
         if (top) {
-          actions.push({ action: top.action, label: top.label, enabled: top.enabled })
+          actions.push(
+            Object.freeze({
+              action: Object.freeze({ ...top.action }),
+              label: top.label,
+              enabled: top.enabled
+            })
+          )
         }
       })
-    state.snapshot = { ...state.slices, actions }
+    state.snapshot = Object.freeze({
+      alert: Object.freeze({ ...state.slices.alert }),
+      toast: Object.freeze({ ...state.slices.toast }),
+      actions: Object.freeze(actions) as BeaconUiActionEntry[]
+    })
   }
 
   return state.snapshot
