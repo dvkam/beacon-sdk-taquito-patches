@@ -1082,4 +1082,219 @@ describe('WalletWalletConnectTransport', () => {
 
     await transport.doClientCleanup()
   })
+
+  it('approves only granted methods for an operation-only grant and omits unsupported optional methods', async () => {
+    const transport = await createTransport()
+    await transport.connect()
+
+    const received: unknown[] = []
+    await transport.addListener(async (msg) => {
+      received.push(await serializer.deserialize(msg as string))
+    })
+
+    await currentSignClient.trigger('session_proposal', {
+      id: 201,
+      params: {
+        proposer: {
+          publicKey: hexPk('b'),
+          metadata: { name: 'Scoped dApp', url: 'https://dapp.example', icons: [] }
+        },
+        requiredNamespaces: {
+          tezos: {
+            chains: ['tezos:mainnet'],
+            methods: ['tezos_getAccounts', 'tezos_send'],
+            events: []
+          }
+        },
+        optionalNamespaces: {
+          tezos: {
+            chains: ['tezos:mainnet'],
+            methods: ['tezos_sign', 'tezos_unknown_optional'],
+            events: []
+          }
+        }
+      }
+    })
+
+    const req = received[0] as PermissionRequest
+    const response: PermissionResponse = {
+      id: req.id,
+      version: '2',
+      senderId: 'wallet-sender',
+      type: BeaconMessageType.PermissionResponse,
+      walletType: 'implicit',
+      appMetadata: { senderId: 'wallet-sender', name: 'Test Wallet' },
+      publicKey: pk,
+      network: { type: NetworkType.MAINNET },
+      scopes: [PermissionScope.OPERATION_REQUEST]
+    }
+    await transport.send(await serializer.serialize(response))
+
+    expect(currentSignClient.approve).toHaveBeenCalledTimes(1)
+    const approvedMethods =
+      currentSignClient.approve.mock.calls[0]?.[0]?.namespaces?.tezos?.methods ?? []
+    expect(approvedMethods).toEqual(['tezos_getAccounts', 'tezos_send'])
+    expect(approvedMethods).not.toContain('tezos_sign')
+    expect(approvedMethods).not.toContain('tezos_unknown_optional')
+
+    await transport.doClientCleanup()
+  })
+
+  it('rejects proposals with unsupported or ungranted required methods', async () => {
+    const transport = await createTransport()
+    await transport.connect()
+
+    const received: unknown[] = []
+    await transport.addListener(async (msg) => {
+      received.push(await serializer.deserialize(msg as string))
+    })
+
+    await currentSignClient.trigger('session_proposal', {
+      id: 202,
+      params: {
+        proposer: {
+          publicKey: hexPk('c'),
+          metadata: { name: 'Unknown Method dApp', url: 'https://dapp.example', icons: [] }
+        },
+        requiredNamespaces: {
+          tezos: {
+            chains: ['tezos:mainnet'],
+            methods: ['tezos_getAccounts', 'tezos_unsupported_required'],
+            events: []
+          }
+        }
+      }
+    })
+
+    const req = received[0] as PermissionRequest
+    const response: PermissionResponse = {
+      id: req.id,
+      version: '2',
+      senderId: 'wallet-sender',
+      type: BeaconMessageType.PermissionResponse,
+      walletType: 'implicit',
+      appMetadata: { senderId: 'wallet-sender', name: 'Test Wallet' },
+      publicKey: pk,
+      network: { type: NetworkType.MAINNET },
+      scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+    }
+    await transport.send(await serializer.serialize(response))
+
+    expect(currentSignClient.approve).not.toHaveBeenCalled()
+    expect(currentSignClient.reject).toHaveBeenCalledWith({
+      id: 202,
+      reason: {
+        code: 5101,
+        message: expect.stringContaining('tezos_unsupported_required')
+      }
+    })
+
+    await transport.doClientCleanup()
+  })
+
+  it('responds with JSON-RPC -32601 error on unsupported session requests instead of hanging', async () => {
+    const transport = await createTransport()
+    await transport.connect()
+
+    currentSignClient.seedSession('topic-unsupported', {
+      topic: 'topic-unsupported',
+      namespaces: {
+        tezos: {
+          accounts: [`tezos:mainnet:${pkh}`],
+          methods: ['tezos_getAccounts', 'tezos_send'],
+          events: []
+        }
+      },
+      peer: {
+        publicKey: hexPk('d'),
+        metadata: { name: 'Test dApp', url: 'https://dapp.example', icons: [] }
+      }
+    })
+
+    await currentSignClient.trigger('session_request', {
+      id: 999,
+      topic: 'topic-unsupported',
+      params: {
+        chainId: 'tezos:mainnet',
+        request: { method: 'tezos_nonexistent', params: {} }
+      }
+    })
+
+    expect(currentSignClient.respond).toHaveBeenCalledWith({
+      topic: 'topic-unsupported',
+      response: {
+        id: 999,
+        jsonrpc: '2.0',
+        error: {
+          code: -32601,
+          message: 'Unsupported method: tezos_nonexistent'
+        }
+      }
+    })
+
+    await transport.doClientCleanup()
+  })
+
+  it('routes ChangeAccountRequest through signClient.update and surfaces update failures', async () => {
+    const transport = await createTransport()
+    await transport.connect()
+
+    const peerPublicKey = hexPk('e')
+    const peerSenderId = await getSenderId(peerPublicKey)
+    currentSignClient.seedSession('topic-change-account', {
+      topic: 'topic-change-account',
+      namespaces: {
+        tezos: {
+          accounts: [`tezos:mainnet:${pkh}`],
+          methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+          events: ['accountsChanged']
+        }
+      },
+      peer: {
+        publicKey: peerPublicKey,
+        metadata: { name: 'Account dApp', url: 'https://dapp.example', icons: [] }
+      }
+    })
+
+    const peer = new ExtendedWalletConnectPairingRequest(
+      'peer-id',
+      'Account dApp',
+      peerPublicKey,
+      '2',
+      peerSenderId,
+      ''
+    )
+
+    const newAddress = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'
+    const changeReq = {
+      id: 'change-req-1',
+      version: '2',
+      senderId: 'wallet-sender',
+      type: BeaconMessageType.ChangeAccountRequest,
+      walletType: 'implicit' as const,
+      address: newAddress,
+      publicKey: pk,
+      network: { type: NetworkType.MAINNET },
+      scopes: [PermissionScope.OPERATION_REQUEST]
+    }
+    await transport.send(await serializer.serialize(changeReq), peer)
+
+    expect(currentSignClient.update).toHaveBeenCalledWith({
+      topic: 'topic-change-account',
+      namespaces: {
+        tezos: {
+          accounts: [`tezos:mainnet:${newAddress}`],
+          methods: ['tezos_getAccounts', 'tezos_send'],
+          events: ['accountsChanged']
+        }
+      }
+    })
+
+    currentSignClient.update.mockRejectedValueOnce(new Error('relayer update rejected'))
+    await expect(transport.send(await serializer.serialize(changeReq), peer)).rejects.toThrow(
+      'relayer update rejected'
+    )
+
+    await transport.doClientCleanup()
+  })
 })
