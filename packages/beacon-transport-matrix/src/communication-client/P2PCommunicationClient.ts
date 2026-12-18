@@ -48,8 +48,9 @@ import { MatrixRoom } from '../matrix-client/models/MatrixRoom'
 const logger = new Logger('P2PCommunicationClient')
 
 const RESPONSE_WAIT_TIME_MS: number = 60_000 // total wait time for all the probes
-// Any responsive relay can host the session, so discovery asks a few first and widens only
-// when they fail or are slow.
+// Within one region any responsive relay can host the session, so discovery asks a few first
+// and widens only when they fail or are slow. With relays in several regions every relay is
+// asked at once, so the region that answers first, usually the nearest, is selected.
 const FIRST_PROBE_COUNT = 2
 const PROBE_WIDEN_DELAY_MS = 1_000
 
@@ -290,6 +291,8 @@ export class P2PCommunicationClient extends CommunicationClient {
         servers.map((server) => ({ server, region: region as Regions }))
       )
       .sort(() => Math.random() - 0.5)
+    const regionCount = new Set(probes.map(({ region }) => region)).size
+    const firstProbeCount = regionCount > 1 ? probes.length : FIRST_PROBE_COUNT
 
     // The first probes start together; the rest follow if those fail or stay silent.
     // Late replies still contribute their known servers to this session.
@@ -309,11 +312,11 @@ export class P2PCommunicationClient extends CommunicationClient {
       widen = resolve
     })
     const widenTimer = setTimeout(widen, PROBE_WIDEN_DELAY_MS)
-    const firstProbes = Promise.all(probes.slice(0, FIRST_PROBE_COUNT).map(probe)).then(widen)
+    const firstProbes = Promise.all(probes.slice(0, firstProbeCount).map(probe)).then(widen)
     const otherProbes = widened.then(() =>
       answered || session !== this.session || this.relayAbort.signal.aborted
         ? undefined
-        : Promise.all(probes.slice(FIRST_PROBE_COUNT).map(probe))
+        : Promise.all(probes.slice(firstProbeCount).map(probe))
     )
     const allDone = Promise.all([firstProbes, otherProbes]).then(() => undefined)
 

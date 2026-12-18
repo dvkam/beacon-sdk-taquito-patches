@@ -22,13 +22,13 @@ describe('Relay discovery probes', () => {
   })
 
   /** Each probe waits for the test to answer it. */
-  const create = async () => {
+  const create = async (nodes: Partial<Record<Regions, string[]>> = {}) => {
     const client = new P2PCommunicationClient(
       'Test',
       await getKeypairFromSeed('discovery-probes'),
       1,
       new LocalStorage('discovery-probes'),
-      { [Regions.EUROPE_WEST]: servers }
+      { [Regions.EUROPE_WEST]: servers, ...nodes }
     )
     clients.push(client)
     const probes = new Map<string, ExposedPromise<{ timestamp: number }>>()
@@ -79,6 +79,19 @@ describe('Relay discovery probes', () => {
     const late = probed(5)
     probes.get(late)?.resolve({ timestamp: 2000 })
     await expect(discovery).resolves.toMatchObject({ server: late })
+  })
+
+  it('probes every relay at once when relays in more than one region are configured', async () => {
+    const american = ['relay-us-1.example', 'relay-us-2.example']
+    const { client, probes } = await create({ [Regions.NORTH_AMERICA_EAST]: american })
+
+    const discovery = client.findBestRegionAndGetServer()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(probes.size).toBe(10)
+
+    // The relay that answers first, here the one nearer to the client, selects the region.
+    probes.get('relay-us-2.example')?.resolve({ timestamp: 1000 })
+    await expect(discovery).resolves.toMatchObject({ server: 'relay-us-2.example' })
   })
 
   it('probes the remaining relays at once when the first two fail', async () => {
