@@ -751,6 +751,21 @@ export class WalletClient extends Client {
     if (request && message.id !== request.id) {
       throw new Error('Response ID does not match request ID')
     }
+    if (
+      'type' in message &&
+      message.type === BeaconMessageType.PermissionResponse &&
+      'network' in message &&
+      this.getWalletConnectTransport()?.grantsProposalNetwork(message.id, message.network.type) ===
+        false
+    ) {
+      // Reject the proposal before the permission interceptor stores a grant.
+      await this.respond({
+        id: message.id,
+        type: BeaconMessageType.Error,
+        errorType: BeaconErrorType.NETWORK_NOT_SUPPORTED
+      })
+      throw new Error('WalletConnect permission network was not requested by the proposal')
+    }
     logger.log('RESPONSE', message)
     const matchedRequest = this.pendingRequests.find(
       (pendingRequest) => pendingRequest[0].id === message.id

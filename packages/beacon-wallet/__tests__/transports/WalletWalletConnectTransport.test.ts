@@ -457,7 +457,7 @@ describe('WalletWalletConnectTransport', () => {
     await transport.doClientCleanup()
   })
 
-  it('translates session_proposal to PermissionRequest and approves with unioned namespaces and dual accounts when beacon_sdk_version is present', async () => {
+  it('translates session_proposal to PermissionRequest and approves the consented network with dual accounts when beacon_sdk_version is present', async () => {
     const transport = await createTransport()
     const received: { message: unknown; id: string }[] = []
     await transport.addListener((message, context) => {
@@ -537,14 +537,11 @@ describe('WalletWalletConnectTransport', () => {
     expect(approveArg.namespaces.tezos.events).toEqual(
       expect.arrayContaining(['chainChanged', 'accountsChanged', 'requestAcknowledged'])
     )
-    expect(approveArg.namespaces.tezos.accounts).toEqual(
-      expect.arrayContaining([
-        `tezos:mainnet:${pkh}`,
-        `tezos:mainnet:${pk}`,
-        `tezos:shadownet:${pkh}`,
-        `tezos:shadownet:${pk}`
-      ])
-    )
+    // Only the network in the permission response receives the account.
+    expect(approveArg.namespaces.tezos.accounts).toEqual([
+      `tezos:mainnet:${pkh}`,
+      `tezos:mainnet:${pk}`
+    ])
     await transport.doClientCleanup()
   })
 

@@ -229,6 +229,91 @@ describe('WalletClient with walletConnectOptions', () => {
 
     await expect(walletClient.destroy()).resolves.toBeUndefined()
   })
+  it.each([
+    ['duplicate required network', ['mainnet', 'mainnet'], [], 'mainnet', 'approve'],
+    ['multiple required networks', ['mainnet', 'shadownet'], [], 'mainnet', 'reject-proposal'],
+    [
+      'required network with optional alternatives',
+      ['mainnet'],
+      ['mainnet', 'shadownet'],
+      'mainnet',
+      'approve'
+    ],
+    ['optional-only network selection', [], ['mainnet', 'shadownet'], 'shadownet', 'approve'],
+    [
+      'optional network in place of the required one',
+      ['mainnet'],
+      ['mainnet', 'shadownet'],
+      'shadownet',
+      'reject-response'
+    ],
+    ['network outside the proposal', [], ['mainnet', 'shadownet'], 'custom', 'reject-response']
+  ] as const)(
+    'approves only the consented network: %s',
+    async (_label, requiredNetworks, optionalNetworks, selectedNetwork, outcome) => {
+      const walletClient = new WalletClient({
+        name: 'Network consent wallet',
+        storage: new LocalStorage(),
+        walletConnectOptions: { projectId: 'test-project-id' }
+      })
+      await walletClient.init()
+      const delivered: WalletRequestOutputMessage[] = []
+      await walletClient.connect((message) => {
+        delivered.push(message)
+      })
+      const namespace = (networks: readonly string[]) => ({
+        chains: networks.map((network) => `tezos:${network}`),
+        methods: ['tezos_getAccounts', 'tezos_sign'],
+        events: []
+      })
+      await currentSignClient.trigger('session_proposal', {
+        id: 31,
+        params: {
+          id: 31,
+          proposer: { publicKey: DAPP_WC_PK, metadata: { name: 'WC dApp', url: '', icons: [] } },
+          requiredNamespaces: requiredNetworks.length ? { tezos: namespace(requiredNetworks) } : {},
+          optionalNamespaces: optionalNetworks.length ? { tezos: namespace(optionalNetworks) } : {},
+          sessionProperties: { beacon_sdk_version: '4.9.0-ecad' }
+        }
+      })
+
+      if (outcome === 'reject-proposal') {
+        expect(delivered).toHaveLength(0)
+        expect(currentSignClient.reject).toHaveBeenCalledWith({
+          id: 31,
+          reason: { code: 5100, message: 'Unsupported chains.' }
+        })
+      } else {
+        await vi.waitFor(() => expect(delivered).toHaveLength(1))
+        const response = walletClient.respondPermission(delivered[0] as PermissionRequestOutput, {
+          publicKey: pk,
+          network: { type: selectedNetwork as NetworkType }
+        })
+        if (outcome === 'reject-response') {
+          await expect(response).rejects.toThrow('network was not requested')
+          expect(currentSignClient.reject).toHaveBeenCalledWith({
+            id: 31,
+            reason: serializeBeaconErrorToJsonRpcError(BeaconErrorType.NETWORK_NOT_SUPPORTED)
+          })
+        } else {
+          await response
+          expect(currentSignClient.approve.mock.calls[0][0].namespaces.tezos.accounts).toEqual([
+            `tezos:${selectedNetwork}:${await getAddressFromPublicKey(pk)}`,
+            `tezos:${selectedNetwork}:${pk}`
+          ])
+          expect(
+            (await walletClient.getPermissions()).map((permission) => permission.network.type)
+          ).toEqual([selectedNetwork])
+        }
+      }
+      if (outcome !== 'approve') {
+        expect(currentSignClient.approve).not.toHaveBeenCalled()
+        expect(await walletClient.getPermissions()).toEqual([])
+      }
+
+      await walletClient.destroy()
+    }
+  )
 
   it('supports isLeader multi-tab coordination and closeRelayer / openRelayer on WalletClient', async () => {
     let isLeader = false
