@@ -81,7 +81,7 @@
             ],
             "rule_id": ".m.rule.contains_user_name",
             "default": true,
-            "pattern": "10398dbbe02722d27387b23580dbd1c313ed50187c94125e130e693960e0acf8",
+            "pattern": "0000000000000000000000000000000000000000000000000000000000000000",
             "enabled": true
           }
         ],
