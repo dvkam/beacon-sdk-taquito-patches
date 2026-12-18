@@ -871,6 +871,12 @@ export class P2PCommunicationClient extends CommunicationClient {
         return
       }
       await this.resetSession(session)
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      await this.startClient().catch((restartError) => {
+        logger.error('start', 'Failed to restart Matrix client after deactivation', restartError)
+      })
     })
 
     const replay = this.initialReplay
