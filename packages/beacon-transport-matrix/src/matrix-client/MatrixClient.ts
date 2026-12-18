@@ -27,8 +27,10 @@ interface MatrixLoginConfig {
 
 const IMMEDIATE_POLLING_RETRIES = 3
 const RETRY_INTERVAL = 5000
+// Cap for the backoff this client chooses after failed renewals.
 const MAX_RENEWAL_BACKOFF_MS = 300_000
-const MAX_RETRY_AFTER_MS = 300_000
+// Upper bound for a wait the server asks for. Synapse asks for about 321 s after repeated logins.
+const MAX_RETRY_AFTER_MS = 3_600_000
 const MIN_WAKE_SYNC_AGE_MS = 1000
 
 const getMatrixErrorCode = (error: unknown): string | undefined => {
@@ -41,15 +43,32 @@ const getMatrixErrorCode = (error: unknown): string | undefined => {
   return undefined
 }
 
-const getRetryAfterMs = (error: unknown): number | undefined => {
-  if (typeof error === 'object' && error !== null && 'retry_after_ms' in error) {
-    const retryAfter = (error as { retry_after_ms?: unknown }).retry_after_ms
-    if (typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter > 0) {
-      return Math.min(retryAfter, MAX_RETRY_AFTER_MS)
-    }
-  }
+const isRateLimited = (error: unknown): boolean =>
+  getMatrixErrorCode(error) === 'M_LIMIT_EXCEEDED' ||
+  (typeof error === 'object' && error !== null && (error as { status?: unknown }).status === 429)
 
-  return undefined
+const positiveMs = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+
+/**
+ * Read the server's retry hint from a raw Matrix error body (`retry_after_ms`) or from a
+ * request error that carries it as `retryAfterMs` and keeps the body in `body`.
+ */
+const getRetryAfterMs = (error: unknown): number | undefined => {
+  if (typeof error !== 'object' || error === null) {
+    return undefined
+  }
+  const fields = error as { retryAfterMs?: unknown; retry_after_ms?: unknown; body?: unknown }
+  const body =
+    typeof fields.body === 'object' && fields.body !== null
+      ? (fields.body as { retry_after_ms?: unknown })
+      : undefined
+  const hint =
+    positiveMs(fields.retryAfterMs) ??
+    positiveMs(fields.retry_after_ms) ??
+    positiveMs(body?.retry_after_ms)
+
+  return hint === undefined ? undefined : Math.min(hint, MAX_RETRY_AFTER_MS)
 }
 
 const RENEWAL_FAILED_SYMBOL = Symbol('MatrixRenewalFailed')
@@ -67,8 +86,8 @@ const computeRetryDelayMs = (
   consecutiveRenewalFailures: number,
   cause: unknown
 ): number | undefined => {
-  const errcode = getMatrixErrorCode(cause)
-  const serverDelay = errcode === 'M_LIMIT_EXCEEDED' ? getRetryAfterMs(cause) : undefined
+  const rateLimited = isRateLimited(cause)
+  const serverDelay = (rateLimited ? getRetryAfterMs(cause) : undefined) ?? 0
 
   if (isRenewalFailure) {
     const expBackoff = Math.min(
@@ -76,11 +95,16 @@ const computeRetryDelayMs = (
       MAX_RENEWAL_BACKOFF_MS
     )
 
-    return serverDelay !== undefined ? Math.max(expBackoff, serverDelay) : expBackoff
+    return Math.max(expBackoff, serverDelay)
   }
 
-  return serverDelay !== undefined ? Math.max(RETRY_INTERVAL, serverDelay) : undefined
+  return rateLimited ? Math.max(RETRY_INTERVAL, serverDelay) : undefined
 }
+
+const renewalFailure = (cause: unknown): RenewalFailedMarker => ({
+  [RENEWAL_FAILED_SYMBOL]: true,
+  cause
+})
 
 interface ActiveSyncAttempt {
   controller: AbortController
@@ -116,6 +140,12 @@ export class MatrixClient {
     this.healthListener = listener
   }
 
+  /**
+   * Set the listener that runs when a token renewal after startup fails with
+   * `M_USER_DEACTIVATED`. The client has stopped polling by then and does not log in again.
+   * During startup `start()` rejects with the error instead. One listener per client: a later
+   * call replaces the earlier one.
+   */
   public onAccountDeactivated(listener: () => void | Promise<void>): void {
     this.deactivatedListener = listener
   }
@@ -585,6 +615,7 @@ export class MatrixClient {
           session,
           error,
           consecutiveRenewalFailures,
+          isStartupSettled,
           onSyncError
         )
         if (outcome.stop) {
@@ -620,6 +651,7 @@ export class MatrixClient {
     session: number,
     error: unknown,
     consecutiveRenewalFailures: number,
+    isStartupSettled: () => boolean,
     onSyncError: (error: unknown, options?: { forceDegraded?: boolean }) => void | Promise<void>
   ): Promise<{
     stop: boolean
@@ -632,11 +664,16 @@ export class MatrixClient {
     const cause = isRenewalFailure ? error.cause : error
 
     if (isRenewalFailure && getMatrixErrorCode(cause) === 'M_USER_DEACTIVATED') {
+      // Read before onSyncError, which settles a pending startup by rejecting it.
+      const started = isStartupSettled()
       await onSyncError(cause, { forceDegraded: true })
       if (this.isActive && session === this.session) {
         this.isActive = false
         this.cleanupWakeListeners?.()
-        await this.deactivatedListener?.()
+        // During startup the rejected start() hands the deactivation to its caller.
+        if (started) {
+          await this.deactivatedListener?.()
+        }
       }
 
       return {
@@ -654,7 +691,8 @@ export class MatrixClient {
       ? consecutiveRenewalFailures + 1
       : consecutiveRenewalFailures
     const overrideDelayMs = computeRetryDelayMs(isRenewalFailure, nextRenewalFailures, cause)
-    const wakeable = getMatrixErrorCode(cause) !== 'M_LIMIT_EXCEEDED'
+    // Focus, online and visibility events must not cut short a renewal backoff or a server wait.
+    const wakeable = !isRenewalFailure && !isRateLimited(cause)
     if (this.isActive && session === this.session) {
       logger.log(`Retry syncing... ${syncingRetries} retries so far`)
     }
@@ -685,24 +723,29 @@ export class MatrixClient {
       ) {
         throw error
       }
-      try {
-        await renewAuthorization()
-        if (!this.isActive || session !== this.session) {
-          return undefined
-        }
-        const response = await this.sync(isStartupSettled())
+    }
+    try {
+      await renewAuthorization()
+    } catch (renewalError) {
+      throw renewalFailure(renewalError)
+    }
+    if (!this.isActive || session !== this.session) {
+      return undefined
+    }
+    try {
+      const response = await this.sync(isStartupSettled())
 
-        return { response, renewed: true }
-      } catch (renewalError) {
-        if (renewalError === WAKE_REFRESH_SENTINEL) {
-          throw renewalError
-        }
-        const marker: RenewalFailedMarker = {
-          [RENEWAL_FAILED_SYMBOL]: true,
-          cause: renewalError
-        }
-        throw marker
+      return { response, renewed: true }
+    } catch (syncError) {
+      // A token refused right after a successful login means the renewal did not help.
+      if (getMatrixErrorCode(syncError) === 'M_UNKNOWN_TOKEN') {
+        throw renewalFailure(syncError)
       }
+      // The login worked. Report it, then let the sync error take the ordinary retry path.
+      if (this.isActive && session === this.session) {
+        await this.healthListener?.({ reason: 'token_renewed' })
+      }
+      throw syncError
     }
   }
 
