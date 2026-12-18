@@ -5,31 +5,88 @@ on:
   push:
     branches:
       - taquito-patches
+  workflow_dispatch:
+    inputs:
+      target_job:
+        description: 'Job to run (all, build-and-unit, end-to-end)'
+        type: choice
+        default: all
+        options:
+          - all
+          - build-and-unit
+          - end-to-end
+      node_version:
+        description: 'Node version for build-and-unit (all, 22, 24, 26)'
+        type: choice
+        default: all
+        options:
+          - all
+          - '22'
+          - '24'
+          - '26'
+      run_e2e_ui:
+        description: 'Run UI viewport e2e suite (auto, true, false)'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - 'true'
+          - 'false'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  route:
+    name: route-checks
+    runs-on: ubuntu-latest
+    outputs:
+      run_build_and_unit: ${{ steps.route.outputs.run_build_and_unit }}
+      run_e2e: ${{ steps.route.outputs.run_e2e }}
+      run_e2e_ui: ${{ steps.route.outputs.run_e2e_ui }}
+      node_matrix: ${{ steps.route.outputs.node_matrix }}
+      reason: ${{ steps.route.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - id: route
+        env:
+          # Node majors for build-and-unit. Branch protection requires the first
+          # check name; docs-only pull requests run the .nvmrc major under it.
+          NODE_MATRIX: |
+            - node: 22
+              check-name: build-and-unit
+            - node: 24
+              check-name: build-and-unit (Node 24)
+            - node: 26
+              check-name: build-and-unit (Node 26)
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          TARGET_JOB: ${{ inputs.target_job }}
+          TARGET_NODE: ${{ inputs.node_version }}
+          RUN_E2E_UI: ${{ inputs.run_e2e_ui }}
+        run: node scripts/ci-route.mjs
+
   build-and-unit:
     name: ${{ matrix.check-name }}
+    needs: route
+    if: ${{ needs.route.outputs.run_build_and_unit == 'true' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - node: 22
-            check-name: build-and-unit
-          - node: 24
-            check-name: build-and-unit (Node 24)
-          - node: 26
-            check-name: build-and-unit (Node 26)
+      matrix: ${{ fromJson(needs.route.outputs.node_matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
 
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ matrix.node == 24 && '0' || '1' }}
 
       - uses: actions/setup-node@v7
         with:
@@ -40,20 +97,22 @@ jobs:
         run: ./scripts/npm11.sh --version
 
       - name: Install dependencies
-        run: ./scripts/npm11.sh ci --include=optional
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "install" -- ./scripts/npm11.sh ci --include=optional
 
       - name: Check formatting
         if: matrix.node == 24
-        run: ./scripts/npm11.sh run format:check
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "format:check" -- ./scripts/npm11.sh run format:check
 
       - name: Check workspace versions
-        run: ./scripts/npm11.sh run check:versions
+        if: matrix.node == 24
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "check:versions" -- ./scripts/npm11.sh run check:versions
 
       - name: Build packages
-        run: ./scripts/npm11.sh run build
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "build" -- ./scripts/npm11.sh run build
 
       # Type-aware lint needs the workspace declarations produced by the build.
       - name: Gate new lint findings
+        if: matrix.node == 24
         env:
           LINT_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
         run: |
@@ -62,25 +121,39 @@ jobs:
           if [ "$LINT_BASE_REF" = "0000000000000000000000000000000000000000" ]; then
             export LINT_BASE_REF=HEAD
           fi
-          ./scripts/npm11.sh run lint:new
+          node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "lint:new" -- ./scripts/npm11.sh run lint:new
 
       - name: Lint tests and tooling
-        run: ./scripts/npm11.sh run lint:tooling
+        if: matrix.node == 24
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "lint:tooling" -- ./scripts/npm11.sh run lint:tooling
 
       - name: Typecheck production, tests and tooling
-        run: ./scripts/npm11.sh run typecheck
+        if: matrix.node == 24
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "typecheck" -- ./scripts/npm11.sh run typecheck
 
       - name: Run script tests
-        run: node --test scripts/__tests__/*.test.js
+        if: matrix.node == 24
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "script-tests" -- node --test scripts/__tests__/*.test.js
 
       - name: Run unit tests
-        run: ./scripts/npm11.sh run test
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "unit-tests" -- ./scripts/npm11.sh run test
 
       - name: Test installed Node packages
-        run: ./scripts/npm11.sh run test:node-consumers
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/node-${{ matrix.node }}.jsonl --job "${{ matrix.check-name }}" --stage "node-consumers" -- ./scripts/npm11.sh run test:node-consumers
+
+      - name: Upload stage telemetry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-telemetry-node-${{ matrix.node }}
+          path: ci-telemetry/node-${{ matrix.node }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
 
   end-to-end:
     name: end-to-end
+    needs: route
+    if: ${{ needs.route.outputs.run_e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Browsers and their system libraries ship in the image, so e2e never
@@ -93,7 +166,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - uses: actions/setup-node@v7
         with:
@@ -104,43 +177,55 @@ jobs:
         run: ./scripts/npm11.sh --version
 
       - name: Install dependencies
-        run: ./scripts/npm11.sh ci --include=optional
-
-      - name: Check workspace versions
-        run: ./scripts/npm11.sh run check:versions
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/e2e.jsonl --job "end-to-end" --stage "install" -- ./scripts/npm11.sh ci --include=optional
 
       - name: Build packages
-        run: ./scripts/npm11.sh run build
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/e2e.jsonl --job "end-to-end" --stage "build" -- ./scripts/npm11.sh run build
 
       - name: Run end-to-end tests
         env:
           # Fork PRs receive an empty vars context. The fallback is the public beacon-matrix-ci ID.
           BEACON_WC_PROJECT_ID: ${{ vars.BEACON_WC_PROJECT_ID || 'd9b8de6db6a7d0b401342380a5042648' }}
-        run: ./scripts/npm11.sh run e2e:smoke
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/e2e.jsonl --job "end-to-end" --stage "e2e:smoke" -- ./scripts/npm11.sh run e2e:smoke
 
       - name: Run UI viewport rendering tests (when UI-related files change)
+        if: ${{ needs.route.outputs.run_e2e_ui == 'true' }}
+        run: node scripts/ci-telemetry.mjs run --file ci-telemetry/e2e.jsonl --job "end-to-end" --stage "e2e:ui" -- ./scripts/npm11.sh run e2e:ui
+
+      - name: Upload stage telemetry
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-telemetry-e2e
+          path: ci-telemetry/e2e.jsonl
+          if-no-files-found: ignore
+          retention-days: 14
+
+  ci-telemetry-summary:
+    name: ci-telemetry-summary
+    needs:
+      - route
+      - build-and-unit
+      - end-to-end
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: ci-telemetry-*
+          path: ci-telemetry
+          merge-multiple: true
+      - name: Render stage telemetry summary
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ROUTE_REASON: ${{ needs.route.outputs.reason }}
         run: |
-          if [ "$EVENT_NAME" = "push" ]; then
-            echo "Push event: running UI viewport suite."
-            ./scripts/npm11.sh run e2e:ui
-            exit 0
-          fi
-          BASE_REF="origin/${PR_BASE_REF:-taquito-patches}"
-          CHANGED=$(git diff --name-only "$BASE_REF"...HEAD -- \
-            'packages/beacon-ui/**' \
-            'packages/beacon-dapp/src/events.ts' \
-            'e2e/ui-viewport-rendering.spec.ts' \
-            'playwright.config.ts' \
-            'webpack.config.js' \
-            'package.json' \
-            'package-lock.json')
-          if [ -n "$CHANGED" ]; then
-            echo "UI-related changes detected:"
-            echo "$CHANGED"
-            ./scripts/npm11.sh run e2e:ui
-          else
-            echo "No UI-related changes detected; skipping e2e:ui matrix."
-          fi
+          echo "Route decision: \`$ROUTE_REASON\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          node scripts/ci-telemetry.mjs summary --dir ci-telemetry
