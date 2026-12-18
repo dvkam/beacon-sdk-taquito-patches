@@ -150,6 +150,10 @@ export async function openCryptobox(
     bytesPayload = encryptedPayload
   }
 
+  // A sealed box is a 32-byte ephemeral public key followed by the box, which is at least
+  // the 16-byte MAC. Callers pre-filter channel-opening payloads at secretbox_NONCEBYTES +
+  // secretbox_MACBYTES (40 bytes), so 40-47 byte payloads reach this check and are rejected
+  // here with the same error as a failed decryption.
   if (bytesPayload.length < 32 + secretbox_MACBYTES) {
     throw new Error('Decryption failed')
   }
