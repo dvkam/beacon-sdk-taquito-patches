@@ -1,6 +1,6 @@
 // One Beacon client (dApp or wallet) in its own process, driven over IPC by run.mjs.
-// A separate process per client keeps request attribution exact and lets a warm restart
-// kill the dApp the way a page reload does, keeping only its persisted storage.
+// A separate process per client keeps request attribution exact. For a warm restart, run.mjs
+// can restart the dApp process, keeping only its persisted storage.
 import { appendFileSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'

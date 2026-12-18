@@ -109,7 +109,7 @@
               {
                 "kind": "event_match",
                 "key": "state_key",
-                "pattern": "@10398dbbe02722d27387b23580dbd1c313ed50187c94125e130e693960e0acf8:beacon-node-4.octez.io"
+                "pattern": "@0000000000000000000000000000000000000000000000000000000000000000:beacon-node-4.octez.io"
               }
             ],
             "actions": [
@@ -133,7 +133,7 @@
               {
                 "kind": "event_property_contains",
                 "key": "content.m\\.mentions.user_ids",
-                "value": "@10398dbbe02722d27387b23580dbd1c313ed50187c94125e130e693960e0acf8:beacon-node-4.octez.io"
+                "value": "@0000000000000000000000000000000000000000000000000000000000000000:beacon-node-4.octez.io"
               }
             ],
             "actions": [
