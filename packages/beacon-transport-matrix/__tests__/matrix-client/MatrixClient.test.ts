@@ -271,6 +271,29 @@ describe('MatrixClient', () => {
       await vi.runOnlyPendingTimersAsync()
     })
 
+    it('resumes immediately when focus interrupts a renewed sync', async () => {
+      const { client, login, sync } = setup()
+      const health = vi.fn()
+      client.onHealthTransition(health)
+      await client.start(user)
+      sync
+        .mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+        .mockImplementation(
+          (_token, { signal }: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason))
+            )
+        )
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(sync).toHaveBeenCalledTimes(3)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(10)
+      expect(sync).toHaveBeenCalledTimes(4)
+      expect(health).not.toHaveBeenCalledWith({ health: 'degraded', reason: 'sync_failing' })
+      await client.stop()
+    })
+
     it('backs off exponentially and emits degraded once when renewal stays M_UNKNOWN_TOKEN', async () => {
       const { client, login, sync } = setup()
       const healthEvents: unknown[] = []

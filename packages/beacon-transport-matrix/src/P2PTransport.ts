@@ -57,6 +57,18 @@ export class P2PTransport<
       ),
       new PeerManager<K>(storage, storageKey)
     )
+    this.client.onIdentityRotated?.(async () => {
+      const generation = this.connectionGeneration
+      this._isConnected = TransportStatus.CONNECTING
+      await this.client.stop()
+      if (generation !== this.connectionGeneration) {
+        return
+      }
+      await this.connectSession(generation)
+      if (generation === this.connectionGeneration) {
+        await this.updateConnectionStatus({ health: 'ok' })
+      }
+    })
   }
 
   public static async isAvailable(): Promise<boolean> {

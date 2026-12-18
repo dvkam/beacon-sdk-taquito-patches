@@ -694,6 +694,9 @@ export class MatrixClient {
 
         return { response, renewed: true }
       } catch (renewalError) {
+        if (renewalError === WAKE_REFRESH_SENTINEL) {
+          throw renewalError
+        }
         const marker: RenewalFailedMarker = {
           [RENEWAL_FAILED_SYMBOL]: true,
           cause: renewalError

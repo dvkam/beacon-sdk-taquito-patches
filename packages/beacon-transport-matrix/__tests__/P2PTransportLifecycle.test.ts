@@ -311,3 +311,97 @@ describe('P2PTransport canceled startup', () => {
     }
   })
 })
+
+describe('Matrix recovery after mid-session deactivation', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+    localStorage.clear()
+  })
+
+  it.each(['success', 'failure', 'disconnect'])('handles restart %s', async (outcome) => {
+    vi.useFakeTimers()
+    const storage = new LocalStorage('matrix-recovery')
+    const keyPair = await getKeypairFromSeed('original')
+    const peer = await getKeypairFromSeed('peer')
+    const publicKey = Buffer.from(peer.publicKey).toString('hex')
+    await storage.set(StorageKey.TRANSPORT_P2P_PEERS_DAPP, [
+      {
+        id: 'peer',
+        type: 'p2p-pairing-response',
+        name: 'Peer',
+        version: '3',
+        publicKey,
+        senderId: 'sender',
+        relayServer: 'relay.example'
+      }
+    ])
+    const transport = new P2PTransport(
+      'Test',
+      keyPair,
+      storage,
+      {},
+      StorageKey.TRANSPORT_P2P_PEERS_DAPP
+    )
+    vi.spyOn(P2PCommunicationClient.prototype, 'getBeaconInfo').mockResolvedValue({
+      region: 'europe-west',
+      known_servers: [],
+      timestamp: 12345
+    })
+    const listen = vi.spyOn(transport, 'listen')
+    const channel = vi.spyOn(transport, 'startOpenChannelListener')
+    vi.spyOn(P2PCommunicationClient.prototype, 'getRelayServer').mockResolvedValue({
+      server: 'relay.example',
+      timestamp: 12345
+    })
+    const login = vi
+      .spyOn(MatrixUserService.prototype, 'login')
+      .mockResolvedValue(loginResponse('first'))
+    const sync = vi.spyOn(MatrixEventService.prototype, 'sync').mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+
+      return { next_batch: 'n', rooms: {} }
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const connecting = transport.connect()
+    await vi.advanceTimersByTimeAsync(1000)
+    await connecting
+    expect(listen).toHaveBeenCalledWith(publicKey)
+    login.mockClear().mockRejectedValueOnce({ errcode: 'M_USER_DEACTIVATED' })
+    const gate = new ExposedPromise<MatrixLoginResponse>()
+    if (outcome === 'failure') {
+      login.mockRejectedValue(new Error('network'))
+    } else if (outcome === 'disconnect') {
+      login.mockReturnValueOnce(gate.promise)
+    } else {
+      login.mockResolvedValue(loginResponse('second'))
+    }
+    sync.mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(login).toHaveBeenCalledTimes(2)
+    if (outcome === 'disconnect') {
+      await transport.disconnect()
+      gate.resolve(loginResponse('late'))
+      await vi.advanceTimersByTimeAsync(1000)
+    }
+    if (outcome === 'success') {
+      expect(listen).toHaveBeenCalledTimes(2)
+      expect(channel).toHaveBeenCalledTimes(2)
+      expect(transport.connectionStatus).toBe(TransportStatus.CONNECTED)
+      expect(transport.health).toBe('ok')
+    } else {
+      expect(transport.connectionStatus).toBe(TransportStatus.NOT_CONNECTED)
+      expect(listen).toHaveBeenCalledTimes(1)
+    }
+    if (outcome === 'failure') {
+      login.mockResolvedValue(loginResponse('retry'))
+      const retry = transport.connect()
+      await vi.advanceTimersByTimeAsync(1000)
+      await retry
+      expect(transport.connectionStatus).toBe(TransportStatus.CONNECTED)
+      expect(listen).toHaveBeenCalledTimes(2)
+    }
+    await transport.disconnect()
+  })
+})

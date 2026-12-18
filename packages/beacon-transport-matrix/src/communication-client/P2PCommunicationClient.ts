@@ -772,6 +772,12 @@ export class P2PCommunicationClient extends CommunicationClient {
     }
   }
 
+  private restartTransport?: () => Promise<void>
+
+  public onIdentityRotated(restart: () => Promise<void>): void {
+    this.restartTransport = restart
+  }
+
   public start(): Promise<void> {
     if (this.stopping) {
       return this.stopping.then(
@@ -870,13 +876,24 @@ export class P2PCommunicationClient extends CommunicationClient {
       if (!this.isCurrentSession(owner)) {
         return
       }
-      await this.resetSession(session)
-      if (!this.isCurrentSession(owner)) {
-        return
-      }
-      await this.startClient().catch((restartError) => {
+      // The transport owns peer and channel subscriptions. A new Matrix login
+      // alone would leave those subscriptions bound to the retired identity.
+      try {
+        if (this.restartTransport) {
+          await this.restartTransport()
+        } else {
+          await this.resetSession(session)
+          if (
+            session === this.session &&
+            generation === this.startupGeneration &&
+            this.sessionActive
+          ) {
+            await this.start()
+          }
+        }
+      } catch (restartError) {
         logger.error('start', 'Failed to restart Matrix client after deactivation', restartError)
-      })
+      }
     })
 
     const replay = this.initialReplay
