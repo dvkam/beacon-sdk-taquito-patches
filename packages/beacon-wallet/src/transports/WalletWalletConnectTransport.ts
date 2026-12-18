@@ -55,6 +55,8 @@ const WC_USER_REJECTED_METHODS = 5002
 const WC_UNSUPPORTED_METHODS = 5101
 const JSON_RPC_METHOD_NOT_FOUND = -32601
 const MAX_SEEN_SESSION_REQUESTS = 1000
+// WalletConnect SDK reason for chains the wallet cannot approve.
+const WC_UNSUPPORTED_CHAINS = { code: 5100, message: 'Unsupported chains.' }
 
 type SignClientInstance = Awaited<ReturnType<typeof initWalletConnectSignClient>>
 
@@ -230,6 +232,19 @@ type ProposalApprovalResult =
       reason: { code: number; message: string; data?: string }
     }
 
+/**
+ * One Beacon permission response grants one network. It must be the required chain when the
+ * proposal has one, or one of the optional chains otherwise.
+ */
+const isConsentedNetwork = (pending: PendingProposal, network: NetworkType): boolean => {
+  const required = uniqueStrings(pending.requiredTezos?.chains ?? [])
+  const selected = `${TEZOS_NAMESPACE}:${network}`
+
+  return required.length > 0
+    ? required.length === 1 && required[0] === selected
+    : (pending.optionalTezos?.chains ?? []).includes(selected)
+}
+
 const buildProposalApprovalPayload = async (
   pending: PendingProposal,
   permResponse: PermissionResponse
@@ -256,22 +271,19 @@ const buildProposalApprovalPayload = async (
   ]).filter((method) => grantedSet.has(method))
 
   const { publicKey, address } = await resolvePermissionAccount(permResponse)
-  const chains = uniqueStrings([
-    ...(pending.requiredTezos?.chains ?? []),
-    ...(pending.optionalTezos?.chains ?? []),
-    `${TEZOS_NAMESPACE}:${permResponse.network.type}`
-  ])
+  if (!isConsentedNetwork(pending, permResponse.network.type)) {
+    throw new Error('WalletConnect permission network was not requested by the proposal')
+  }
   const events = uniqueStrings([
     ...(pending.requiredTezos?.events ?? []),
     ...(pending.optionalTezos?.events ?? []),
     ...DEFAULT_EVENTS
   ])
 
-  const accountEntries: WalletConnectAccountEntry[] = chains.map((chain) => ({
-    network: parseNetworkType(chain),
-    address,
-    publicKey
-  }))
+  // Other proposed chains were not shown to the user and receive no account.
+  const accountEntries: WalletConnectAccountEntry[] = [
+    { network: permResponse.network.type, address, publicKey }
+  ]
   const accounts = formatNamespaceAccounts(accountEntries, pending.hasBeaconSdkVersion)
   const properties: Record<string, string> = {
     ...(publicKey && address ? { algo: 'ed25519', address, pubkey: publicKey } : {}),
@@ -751,6 +763,16 @@ export class WalletWalletConnectTransport extends Transport<
     }
   }
 
+  /**
+   * Whether a permission response selects the network a pending proposal asked for.
+   * WalletClient checks this before it stores the permission.
+   */
+  public grantsProposalNetwork(id: string, network: NetworkType): boolean {
+    const pending = this.pendingByBeaconId.get(id)
+
+    return pending?.kind !== 'proposal' || isConsentedNetwork(pending, network)
+  }
+
   private async ensureSignClient(): Promise<SignClientInstance> {
     if (this.signClient) {
       return this.signClient
@@ -829,6 +851,41 @@ export class WalletWalletConnectTransport extends Transport<
     return true
   }
 
+  /**
+   * One permission response grants one network, so a proposal that requires several chains
+   * cannot be met. Reject it before the wallet application is prompted.
+   */
+  private async rejectMultipleRequiredChains(
+    { id, params }: SignClientTypes.EventArguments['session_proposal'],
+    generation: number
+  ): Promise<boolean> {
+    const required = uniqueStrings(params.requiredNamespaces?.[TEZOS_NAMESPACE]?.chains ?? [])
+    if (required.length <= 1) {
+      return false
+    }
+    const signClient = await this.ensureSignClient()
+    if (generation === this.generation) {
+      await signClient.reject({ id, reason: WC_UNSUPPORTED_CHAINS })
+    }
+
+    return true
+  }
+
+  /** Reject a proposal that no permission response can satisfy, before the wallet app sees it. */
+  private async rejectUnsatisfiableProposal(
+    event: SignClientTypes.EventArguments['session_proposal'],
+    generation: number
+  ): Promise<boolean> {
+    return (
+      (await this.rejectMultipleRequiredChains(event, generation)) ||
+      this.rejectUnsupportedRequiredProposal(
+        event.id,
+        generation,
+        event.params.requiredNamespaces?.[TEZOS_NAMESPACE]
+      )
+    )
+  }
+
   private async handleSessionProposal(
     event: SignClientTypes.EventArguments['session_proposal']
   ): Promise<void> {
@@ -839,13 +896,13 @@ export class WalletWalletConnectTransport extends Transport<
     if (generation !== this.generation) {
       return
     }
+    if (await this.rejectUnsatisfiableProposal(event, generation)) {
+      return
+    }
     const beaconId = `wc-proposal-${proposalId}`
 
     const requiredTezos = params.requiredNamespaces?.[TEZOS_NAMESPACE]
     const optionalTezos = params.optionalNamespaces?.[TEZOS_NAMESPACE]
-    if (await this.rejectUnsupportedRequiredProposal(proposalId, generation, requiredTezos)) {
-      return
-    }
     const hasBeaconSdkVersion = Boolean(params.sessionProperties?.beacon_sdk_version)
 
     const pending: PendingProposal = {
