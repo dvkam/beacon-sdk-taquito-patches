@@ -359,7 +359,7 @@ export class MatrixClient {
     if (!userId || this.syncFilter?.userId === userId || this.syncFilterUpload) {
       return
     }
-    this.syncFilterUpload = this.requiresAuthorization('filter', (accessToken) =>
+    const upload = this.requiresAuthorization('filter', (accessToken) =>
       this.eventService.createFilter(accessToken, userId, createSyncFilter(userId))
     )
       .then((id) => {
@@ -373,8 +373,12 @@ export class MatrixClient {
         }
       })
       .finally(() => {
-        this.syncFilterUpload = undefined
+        // An upload from a stopped session must not clear the marker of the current one.
+        if (this.syncFilterUpload === upload) {
+          this.syncFilterUpload = undefined
+        }
       })
+    this.syncFilterUpload = upload
   }
 
   /**
@@ -386,6 +390,9 @@ export class MatrixClient {
     this.cleanupWakeListeners?.()
     this.cancelStartup?.()
     ++this.session
+    // The next start uploads its own filter, even if this session's upload has not settled.
+    this.syncFilter = undefined
+    this.syncFilterUpload = undefined
     this.clearPollingRetry()
     this.abortActiveSync()
     this._isReady.reject(new DOMException('Matrix client stopped', 'AbortError'))
@@ -827,7 +834,7 @@ export class MatrixClient {
         if (syncAttempt.abortedByWake) {
           throw WAKE_REFRESH_SENTINEL
         }
-        const errcode = (error as { errcode?: unknown } | undefined)?.errcode
+        const errcode = getMatrixErrorCode(error)
         if (
           filterId !== undefined &&
           this.syncFilter === filter &&

@@ -16,7 +16,7 @@ interface Call {
  * responses; syncs answer after a short delay so the poll loop does not spin.
  */
 const installRelay = (handlers: {
-  onFilter?: (body: unknown) => Response
+  onFilter?: (body: unknown) => Response | Promise<Response>
   onSync?: (url: URL, index: number) => Response
 }) => {
   const calls: Call[] = []
@@ -119,6 +119,53 @@ describe('Matrix sync filter', () => {
         .syncs()
         .slice(rejectedAt + 1)
         .every((call) => !call.url.searchParams.has('filter'))
+    ).toBe(true)
+  })
+
+  it('uploads a new filter after a restart while the old upload is still in flight', async () => {
+    // The relay holds every upload until the test answers it, also after the client stops.
+    const uploads: Array<(id: string) => void> = []
+    let expireToken = false
+    const relay = installRelay({
+      onFilter: () =>
+        new Promise((resolve) => {
+          uploads.push((id) => resolve(Response.json({ filter_id: id })))
+        }),
+      onSync: (_url, index) => {
+        if (expireToken) {
+          expireToken = false
+
+          return Response.json({ errcode: 'M_UNKNOWN_TOKEN', error: 'Expired' }, { status: 401 })
+        }
+
+        return Response.json({ next_batch: `s${index}` })
+      }
+    })
+    const restarted = await start()
+    await vi.waitFor(() => expect(uploads).toHaveLength(1))
+
+    await restarted.stop()
+    const restartedAt = relay.syncs().length
+    await restarted.start(user)
+    await vi.waitFor(() => expect(uploads).toHaveLength(2))
+
+    // The stopped session's upload answers while the new one is still open.
+    uploads[0]?.('7')
+    const logins = () => relay.calls.filter((call) => call.url.pathname.endsWith('/login'))
+    expireToken = true
+    await vi.waitFor(() => expect(logins()).toHaveLength(3))
+    // The login after the expired token finds the new session's upload still open.
+    expect(uploads).toHaveLength(2)
+
+    uploads[1]?.('8')
+    await vi.waitFor(() =>
+      expect(relay.syncs().some((call) => call.url.searchParams.get('filter') === '8')).toBe(true)
+    )
+    expect(
+      relay
+        .syncs()
+        .slice(restartedAt)
+        .every((call) => call.url.searchParams.get('filter') !== '7')
     ).toBe(true)
   })
 
