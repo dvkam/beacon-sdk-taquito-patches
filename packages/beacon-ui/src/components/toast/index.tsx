@@ -6,7 +6,22 @@ import { isMobileOS } from '../../utils/platform'
 import { ToastProps } from '../../ui/common'
 import { runUICallback } from '../../utils/callback'
 import { ButtonIcon } from '../button-icon/button-icon'
+import { useBeaconUiAction, useBeaconUiHandler } from '../../actions/useBeaconUiAction'
 import { useDrag } from './hooks/useDrag'
+
+const ToastActionButton: React.FC<{ index: number; label: string; onAction: () => void }> = ({
+  index,
+  label,
+  onAction
+}) => {
+  const bind = useBeaconUiAction('custom', { type: 'toast/runAction', index }, onAction, { label })
+
+  return (
+    <div className="toast-action-button" {...bind}>
+      {label}
+    </div>
+  )
+}
 
 function parseWallet(
   inputString: string,
@@ -64,11 +79,24 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
   // Track if the entrance animation (toastIn) has ended
   const [animationEnded, setAnimationEnded] = useState(false)
 
-  const bindDrag = useDrag(({ offset: [mx, my] }) => {
-    setPosition([mx, my])
-  }, props.open)
-
   const isMobile = isMobileOS(window)
+
+  useBeaconUiHandler(
+    { type: 'toast/move', x: 0, y: 0 },
+    (dispatched) => {
+      if (dispatched.type === 'toast/move') {
+        setPosition([dispatched.x, dispatched.y])
+      }
+    },
+    { enabled: props.open && !isMobile }
+  )
+  const dragProps = useDrag(props.open, [x, y], !isMobile)
+  const openWallet = useBeaconUiAction(
+    'custom',
+    { type: 'toast/openWallet' },
+    () => runUICallback(() => props.openWalletAction?.(), 'Toast', 'openWalletAction'),
+    { enabled: !isMobile && Boolean(props.openWalletAction), label: ui.openWallet }
+  )
 
   useEffect(() => {
     if (!isRequestSentToast) {
@@ -124,7 +152,7 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
         animation: props.open && animationEnded ? 'none' : undefined
       }}
       className={props.open ? 'toast-wrapper-show' : 'toast-wrapper-hide'}
-      {...(isMobile ? undefined : bindDrag())}
+      {...dragProps}
     >
       <div className="toast-header">
         <Loader />
@@ -134,26 +162,18 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
           <p className="toast-label toast-content">{props.label}</p>
         )}
 
-        {!isMobileOS(window) && props.openWalletAction && (
-          <div
-            className="toast-action-button"
-            role="button"
-            tabIndex={0}
-            onClick={() =>
-              runUICallback(() => props.openWalletAction?.(), 'Toast', 'openWalletAction')
-            }
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                runUICallback(() => props.openWalletAction?.(), 'Toast', 'openWalletAction')
-              }
-            }}
-          >
+        {!isMobile && props.openWalletAction && (
+          <div className="toast-action-button" {...openWallet}>
             {ui.openWallet}
           </div>
         )}
 
-        <ButtonIcon ariaLabel={aria.closeToast} onClick={props.onClickClose}>
+        <ButtonIcon
+          ariaLabel={aria.closeToast}
+          action={{ type: 'toast/close' }}
+          enabled={props.open}
+          onAction={props.onClickClose}
+        >
           <CloseIcon />
         </ButtonIcon>
       </div>
@@ -166,22 +186,13 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
                 {action.text}
               </p>
               {action.actionText && (
-                <div
-                  className="toast-action-button"
-                  role="button"
-                  tabIndex={0}
-                  onClick={() =>
+                <ToastActionButton
+                  index={index}
+                  label={action.actionText}
+                  onAction={() =>
                     runUICallback(() => action.actionCallback?.(), 'Toast', 'actionCallback')
                   }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault()
-                      runUICallback(() => action.actionCallback?.(), 'Toast', 'actionCallback')
-                    }
-                  }}
-                >
-                  {action.actionText}
-                </div>
+                />
               )}
             </div>
           ))}

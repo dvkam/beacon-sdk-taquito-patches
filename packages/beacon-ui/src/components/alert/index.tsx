@@ -6,6 +6,8 @@ import { AlertProps } from '../../ui/common'
 import { useIsMobile } from '../../ui/alert/hooks/useIsMobile'
 import { ButtonIcon } from '../button-icon/button-icon'
 import { ensureDialogFocus, getDialogFocusables, getRootActiveElement } from '../../utils/focus'
+import { dispatchBeaconUiAction, type BeaconUiAction } from '../../actions/registry'
+import { useBeaconUiAction, useBeaconUiHandler } from '../../actions/useBeaconUiAction'
 
 const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
   const isMobile = useIsMobile()
@@ -32,43 +34,57 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
     }
   })
 
-  const handleModalKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!props.open) {
-      return
-    }
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      props.onCloseClick()
-
-      return
-    }
-    if (e.key !== 'Tab') {
-      return
-    }
+  // Focus moves inside the dialog are actions too, so Tab and dispatch share one path.
+  const moveFocus = (dispatched: BeaconUiAction) => {
     const modal = modalRef.current
-    if (!modal) {
+    if (!modal || dispatched.type !== 'alert/moveFocus') {
       return
     }
     const focusables = getDialogFocusables(modal)
     if (focusables.length === 0) {
-      e.preventDefault()
       modal.focus()
 
       return
     }
-    const first = focusables[0]
-    const last = focusables[focusables.length - 1]
     const active = getRootActiveElement(modal)
+    const index = active ? focusables.indexOf(active) : -1
+    const step = dispatched.direction === 'previous' ? -1 : 1
+    const next =
+      index < 0
+        ? step > 0
+          ? 0
+          : focusables.length - 1
+        : (index + step + focusables.length) % focusables.length
+    focusables[next].focus()
+  }
+  useBeaconUiHandler({ type: 'alert/moveFocus', direction: 'next' }, moveFocus, {
+    enabled: props.open
+  })
+  useBeaconUiHandler({ type: 'alert/moveFocus', direction: 'previous' }, moveFocus, {
+    enabled: props.open
+  })
+  const toggleMore = useBeaconUiAction(
+    'custom',
+    { type: 'alert/toggleMore' },
+    () => props.onClickShowMore?.(),
+    {
+      enabled: props.open && Boolean(props.extraContent) && !isMobile,
+      label: props.showMore ? ui.showLess : ui.showMore
+    }
+  )
 
-    if (e.shiftKey) {
-      if (!active || active === first || active === modal || !modal.contains(active)) {
-        e.preventDefault()
-        last.focus()
-      }
-    } else if (!active || active === last || !modal.contains(active)) {
+  const handleModalKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'Escape' && dispatchBeaconUiAction({ type: 'alert/close' })) {
       e.preventDefault()
-      first.focus()
+      e.stopPropagation()
+    } else if (
+      e.key === 'Tab' &&
+      dispatchBeaconUiAction({
+        type: 'alert/moveFocus',
+        direction: e.shiftKey ? 'previous' : 'next'
+      })
+    ) {
+      e.preventDefault()
     }
   }
 
@@ -76,11 +92,9 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
     <div
       className={props.open ? 'alert-wrapper-show' : 'alert-wrapper-hide'}
       onClick={() => {
-        if (!props.closeOnBackdropClick) {
-          return
+        if (props.closeOnBackdropClick) {
+          dispatchBeaconUiAction({ type: 'alert/close' })
         }
-
-        props.onCloseClick()
       }}
     >
       <div
@@ -104,7 +118,9 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
           {props.onBackClick ? (
             <ButtonIcon
               ariaLabel={aria.goBack}
-              onClick={() => {
+              action={{ type: 'alert/back' }}
+              enabled={props.open}
+              onAction={() => {
                 props.onBackClick?.()
                 const modal = modalRef.current
                 if (modal) {
@@ -124,7 +140,12 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
           <div className="alert-logo">
             <LogoIcon />
           </div>
-          <ButtonIcon ariaLabel={aria.closeModal} onClick={props.onCloseClick}>
+          <ButtonIcon
+            ariaLabel={aria.closeModal}
+            action={{ type: 'alert/close' }}
+            enabled={props.open}
+            onAction={props.onCloseClick}
+          >
             <CloseIcon />
           </ButtonIcon>
         </div>
@@ -164,19 +185,7 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
           )}
         </div>
         {!isMobile && props.extraContent && (
-          <div
-            className="alert-footer"
-            role="button"
-            tabIndex={props.open ? 0 : -1}
-            aria-expanded={Boolean(props.showMore)}
-            onClick={() => props.onClickShowMore && props.onClickShowMore()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                props.onClickShowMore?.()
-              }
-            }}
-          >
+          <div className="alert-footer" aria-expanded={Boolean(props.showMore)} {...toggleMore}>
             {props.showMore ? ui.showLess : ui.showMore}
           </div>
         )}
