@@ -1,7 +1,13 @@
 import { Logger, PeerManager, Serializer, Transport, getSenderId } from '@ecadlabs/beacon-core'
 import {
+  BEACON_REQUEST_ACK_ACCEPTED_PROPERTY,
+  BEACON_REQUEST_ACK_VERSION,
   initWalletConnectSignClient,
-  serializeBeaconErrorToJsonRpcError
+  offersCorrelatedAcknowledgements,
+  parseCorrelatedAcknowledgement,
+  serializeBeaconErrorToJsonRpcError,
+  supportsCorrelatedAcknowledgements,
+  type CorrelatedRequestAcknowledgement
 } from '@ecadlabs/beacon-transport-walletconnect'
 import {
   AcknowledgeResponse,
@@ -69,6 +75,7 @@ interface PendingProposal {
   requiredTezos?: ProposalTypes.BaseRequiredNamespace
   optionalTezos?: ProposalTypes.BaseRequiredNamespace
   hasBeaconSdkVersion: boolean
+  correlatedAcknowledgements: boolean
 }
 
 interface PendingSessionRequest {
@@ -77,6 +84,8 @@ interface PendingSessionRequest {
   topic: string
   chainId: string
   method: string
+  // The dApp's request reference, echoed in the ACK of a negotiated session.
+  acknowledgement?: CorrelatedRequestAcknowledgement
   senderId: string
 }
 
@@ -87,12 +96,38 @@ interface SessionPeerMetadata {
   peerPublicKey: string
   senderId: string
   hasBeaconSdkVersion: boolean
+  correlatedAcknowledgements: boolean
   methods: string[]
   events: string[]
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
+
+const proposalOffersAcknowledgements = (params: ProposalTypes.Struct): boolean =>
+  offersCorrelatedAcknowledgements(params.sessionProperties, [
+    ...(params.requiredNamespaces?.[TEZOS_NAMESPACE]?.events ?? []),
+    ...(params.optionalNamespaces?.[TEZOS_NAMESPACE]?.events ?? [])
+  ])
+
+// A negotiated session echoes the dApp's request reference. The legacy ACK carries this
+// wallet's own Beacon ID, which the dApp cannot correlate.
+const acknowledgementData = (
+  pending: PendingSessionRequest,
+  ack: AcknowledgeResponse
+): CorrelatedRequestAcknowledgement | { id: string } => pending.acknowledgement ?? { id: ack.id }
+
+const requestAcknowledgement = (
+  meta: SessionPeerMetadata,
+  params: Record<string, unknown>
+): CorrelatedRequestAcknowledgement | undefined =>
+  meta.correlatedAcknowledgements ? parseCorrelatedAcknowledgement(params.beaconRequest) : undefined
+
+const sessionAcceptsAcknowledgements = (session: SessionTypes.Struct | undefined): boolean =>
+  supportsCorrelatedAcknowledgements(
+    session?.sessionProperties,
+    session?.namespaces?.[TEZOS_NAMESPACE]?.events ?? []
+  )
 
 const parseNetworkType = (chainId?: string): NetworkType => {
   if (!chainId) {
@@ -190,7 +225,7 @@ type ProposalApprovalResult =
       accounts: string[]
       methods: string[]
       events: string[]
-      sessionProperties?: { algo: string; address: string; pubkey: string }
+      sessionProperties?: Record<string, string>
     }
   | {
       kind: 'reject'
@@ -250,8 +285,13 @@ const buildProposalApprovalPayload = async (
     { network: permResponse.network.type, address, publicKey }
   ]
   const accounts = formatNamespaceAccounts(accountEntries, pending.hasBeaconSdkVersion)
-  const sessionProperties =
-    publicKey && address ? { algo: 'ed25519', address, pubkey: publicKey } : undefined
+  const properties: Record<string, string> = {
+    ...(publicKey && address ? { algo: 'ed25519', address, pubkey: publicKey } : {}),
+    ...(pending.correlatedAcknowledgements
+      ? { [BEACON_REQUEST_ACK_ACCEPTED_PROPERTY]: BEACON_REQUEST_ACK_VERSION }
+      : {})
+  }
+  const sessionProperties = Object.keys(properties).length > 0 ? properties : undefined
 
   return { kind: 'approve', accounts, methods, events, sessionProperties }
 }
@@ -578,7 +618,7 @@ export class WalletWalletConnectTransport extends Transport<
       if (pending.kind === 'request') {
         await signClient.emit({
           topic: pending.topic,
-          event: { name: 'requestAcknowledged', data: { id: ack.id } },
+          event: { name: 'requestAcknowledged', data: acknowledgementData(pending, ack) },
           chainId: pending.chainId
         })
       }
@@ -873,7 +913,8 @@ export class WalletWalletConnectTransport extends Transport<
       senderId,
       requiredTezos,
       optionalTezos,
-      hasBeaconSdkVersion
+      hasBeaconSdkVersion,
+      correlatedAcknowledgements: proposalOffersAcknowledgements(params)
     }
     this.pendingByBeaconId.set(beaconId, pending)
 
@@ -981,6 +1022,10 @@ export class WalletWalletConnectTransport extends Transport<
       topic,
       chainId: params.chainId,
       method,
+      acknowledgement: requestAcknowledgement(
+        meta,
+        isRecord(params.request.params) ? params.request.params : {}
+      ),
       senderId: meta.senderId
     })
 
@@ -1119,6 +1164,7 @@ export class WalletWalletConnectTransport extends Transport<
         peerPublicKey: pending.proposerPublicKey,
         senderId: pending.senderId,
         hasBeaconSdkVersion: pending.hasBeaconSdkVersion,
+        correlatedAcknowledgements: pending.correlatedAcknowledgements,
         methods,
         events
       })
@@ -1285,7 +1331,8 @@ export class WalletWalletConnectTransport extends Transport<
       senderId,
       hasBeaconSdkVersion: includesPublicKeys(session),
       methods: tezosNamespace?.methods ?? DEFAULT_METHODS,
-      events: tezosNamespace?.events ?? DEFAULT_EVENTS
+      events: tezosNamespace?.events ?? DEFAULT_EVENTS,
+      correlatedAcknowledgements: sessionAcceptsAcknowledgements(session)
     }
     if (generation === this.generation && !this.closedTopics.has(topic)) {
       this.sessionMetaByTopic.set(topic, meta)

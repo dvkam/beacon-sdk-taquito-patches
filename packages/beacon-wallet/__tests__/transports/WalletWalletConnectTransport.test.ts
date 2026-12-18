@@ -847,6 +847,121 @@ describe('WalletWalletConnectTransport', () => {
     await transport.doClientCleanup()
   })
 
+  describe('correlated request ACKs', () => {
+    const approveProposal = async (sessionProperties: Record<string, string>) => {
+      const transport = await createTransport()
+      const received: string[] = []
+      await transport.addListener((message) => {
+        received.push(message as string)
+      })
+      await transport.connect()
+      await currentSignClient.trigger('session_proposal', {
+        id: 301,
+        params: {
+          id: 301,
+          proposer: { publicKey: hexPk('a'), metadata: { name: 'dApp', url: '', icons: [] } },
+          requiredNamespaces: {
+            tezos: {
+              chains: ['tezos:mainnet'],
+              methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+              events: []
+            }
+          },
+          optionalNamespaces: {
+            tezos: { chains: ['tezos:mainnet'], methods: [], events: ['requestAcknowledged'] }
+          },
+          sessionProperties
+        }
+      })
+      await transport.send(
+        await serializer.serialize({
+          id: 'wc-proposal-301',
+          version: '2',
+          senderId: 'wallet',
+          type: BeaconMessageType.PermissionResponse,
+          publicKey: pk,
+          address: pkh,
+          network: { type: NetworkType.MAINNET },
+          scopes: [PermissionScope.SIGN, PermissionScope.OPERATION_REQUEST]
+        })
+      )
+      received.length = 0
+
+      return { transport, received }
+    }
+
+    const acknowledgeOperation = async (
+      transport: WalletWalletConnectTransport,
+      received: string[],
+      beaconRequest: unknown
+    ) => {
+      await currentSignClient.trigger('session_request', {
+        id: 302,
+        topic: 'topic-301',
+        params: {
+          chainId: 'tezos:mainnet',
+          request: { method: 'tezos_send', params: { account: pkh, operations: [], beaconRequest } }
+        }
+      })
+      const request = (await serializer.deserialize(received[0])) as OperationRequest
+      await transport.send(
+        await serializer.serialize({
+          id: request.id,
+          version: '2',
+          senderId: 'wallet',
+          type: BeaconMessageType.Acknowledge
+        })
+      )
+
+      return request
+    }
+
+    it('accepts the convention only when the dApp offers it', async () => {
+      const offered = await approveProposal({ beacon_request_ack: '1' })
+      expect(currentSignClient.approve.mock.calls[0][0].sessionProperties).toMatchObject({
+        beacon_request_ack_accepted: '1'
+      })
+      await offered.transport.doClientCleanup()
+
+      currentSignClient = createMockSignClient()
+      const legacy = await approveProposal({ beacon_sdk_version: '4.9.0-ecad' })
+      expect(currentSignClient.approve.mock.calls[0][0].sessionProperties).not.toHaveProperty(
+        'beacon_request_ack_accepted'
+      )
+      await legacy.transport.doClientCleanup()
+    })
+
+    it('echoes the dApp request reference in the ACK of a negotiated session', async () => {
+      const { transport, received } = await approveProposal({ beacon_request_ack: '1' })
+      const beaconRequest = { version: 1, id: 'dapp-request', token: 'dapp-token' }
+
+      await acknowledgeOperation(transport, received, beaconRequest)
+
+      expect(currentSignClient.emit).toHaveBeenCalledWith({
+        topic: 'topic-301',
+        event: { name: 'requestAcknowledged', data: beaconRequest },
+        chainId: 'tezos:mainnet'
+      })
+      await transport.doClientCleanup()
+    })
+
+    it('keeps the legacy ACK on a session that did not negotiate the convention', async () => {
+      const { transport, received } = await approveProposal({})
+      const request = await acknowledgeOperation(transport, received, {
+        version: 1,
+        id: 'dapp-request',
+        token: 'dapp-token'
+      })
+
+      expect(currentSignClient.emit).toHaveBeenCalledWith({
+        topic: 'topic-301',
+        event: { name: 'requestAcknowledged', data: { id: request.id } },
+        chainId: 'tezos:mainnet'
+      })
+      await transport.doClientCleanup()
+    })
+  })
+
   it('updates session accounts with dual format when beacon_sdk_version is present and emits DisconnectMessage on session_delete', async () => {
     const transport = await createTransport()
     const received: unknown[] = []
