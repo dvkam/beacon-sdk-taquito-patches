@@ -90,3 +90,6 @@ packages/beacon-blockchain-tezos-sapling/src/ui/toast/toast-templates.ts
 packages/beacon-ui/src/ui/alert/alert-templates.ts
 packages/beacon-ui/src/ui/alert/wallet-lists.ts
 packages/beacon-ui/src/ui/toast/toast-templates.ts
+
+# Stage timings written by scripts/ci-telemetry.mjs
+ci-telemetry/
