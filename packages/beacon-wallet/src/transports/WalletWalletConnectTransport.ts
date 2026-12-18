@@ -551,6 +551,9 @@ export class WalletWalletConnectTransport extends Transport<
     changeReq: ChangeAccountRequest,
     peer?: ExtendedWalletConnectPairingRequest
   ): Promise<void> {
+    if (changeReq.walletType === 'abstracted_account') {
+      throw new Error('WalletConnect sessions do not support abstracted account switches')
+    }
     const topic = this.resolveTopicForPeer(signClient, peer)
     if (!topic) {
       throw new Error('No active WalletConnect session for peer')
@@ -685,6 +688,31 @@ export class WalletWalletConnectTransport extends Transport<
     this.listenersAttached = false
   }
 
+  private async rejectUnsupportedRequiredProposal(
+    proposalId: number,
+    generation: number,
+    requiredTezos?: ProposalTypes.BaseRequiredNamespace
+  ): Promise<boolean> {
+    const unsupportedRequired = (requiredTezos?.methods ?? []).filter(
+      (method) => !DEFAULT_METHODS.includes(method)
+    )
+    if (unsupportedRequired.length === 0) {
+      return false
+    }
+    const signClient = await this.ensureSignClient()
+    if (generation === this.generation) {
+      await signClient.reject({
+        id: proposalId,
+        reason: {
+          code: 5101,
+          message: `Unsupported required methods: ${unsupportedRequired.join(', ')}`
+        }
+      })
+    }
+
+    return true
+  }
+
   private async handleSessionProposal(
     event: SignClientTypes.EventArguments['session_proposal']
   ): Promise<void> {
@@ -699,21 +727,7 @@ export class WalletWalletConnectTransport extends Transport<
 
     const requiredTezos = params.requiredNamespaces?.[TEZOS_NAMESPACE]
     const optionalTezos = params.optionalNamespaces?.[TEZOS_NAMESPACE]
-    const unsupportedRequired = (requiredTezos?.methods ?? []).filter(
-      (method) => !DEFAULT_METHODS.includes(method)
-    )
-    if (unsupportedRequired.length > 0) {
-      const signClient = await this.ensureSignClient()
-      if (generation === this.generation) {
-        await signClient.reject({
-          id: proposalId,
-          reason: {
-            code: 5101,
-            message: `Unsupported required methods: ${unsupportedRequired.join(', ')}`
-          }
-        })
-      }
-
+    if (await this.rejectUnsupportedRequiredProposal(proposalId, generation, requiredTezos)) {
       return
     }
     const hasBeaconSdkVersion = Boolean(params.sessionProperties?.beacon_sdk_version)

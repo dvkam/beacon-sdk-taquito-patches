@@ -1320,6 +1320,15 @@ describe('WalletWalletConnectTransport', () => {
       'relayer update rejected'
     )
 
+    const abstractedChangeReq = {
+      ...changeReq,
+      walletType: 'abstracted_account' as const,
+      address: 'KT1PWx2mnDueood7fEmfbBDKx1D9BAnnXitn'
+    }
+    await expect(
+      transport.send(await serializer.serialize(abstractedChangeReq), peer)
+    ).rejects.toThrow(/abstracted account/i)
+
     await transport.doClientCleanup()
   })
 })
