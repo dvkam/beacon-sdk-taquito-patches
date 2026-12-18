@@ -322,6 +322,12 @@ describe('MatrixClient', () => {
       await vi.advanceTimersByTimeAsync(0)
       expect(login).toHaveBeenCalledTimes(2)
 
+      // Tab focus / online wake triggers must NOT bypass server-imposed retry_after_ms
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+
       // Must wait the full 60s server retry_after_ms rather than 5s
       await vi.advanceTimersByTimeAsync(59_999)
       expect(login).toHaveBeenCalledTimes(2)

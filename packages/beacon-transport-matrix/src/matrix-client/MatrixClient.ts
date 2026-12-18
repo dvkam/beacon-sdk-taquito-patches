@@ -101,7 +101,8 @@ export class MatrixClient {
   private isActive: boolean = true
   private session: number = 0
   private cancelStartup: (() => void) | undefined
-  private pollingRetry: { timer: ReturnType<typeof setTimeout>; complete: () => void } | undefined
+  private pollingRetry:
+    { timer: ReturnType<typeof setTimeout>; complete: () => void; wakeable: boolean } | undefined
   private activeSync: ActiveSyncAttempt | undefined
   private cleanupWakeListeners: (() => void) | undefined
   private _isReady: ExposedPromise<void> = this.createReadiness()
@@ -501,7 +502,9 @@ export class MatrixClient {
     if (!this.isActive) {
       return
     }
-    this.clearPollingRetry()
+    if (this.pollingRetry?.wakeable) {
+      this.clearPollingRetry()
+    }
     const active = this.activeSync
     if (
       active &&
@@ -563,6 +566,7 @@ export class MatrixClient {
     while (this.isActive && session === this.session) {
       let syncingRetries = 0
       let overrideDelayMs: number | undefined
+      let wakeable = true
       try {
         const result = await this.syncWithRenewal(session, isStartupSettled, renewAuthorization)
         if (!result) {
@@ -589,11 +593,12 @@ export class MatrixClient {
         consecutiveRenewalFailures = outcome.consecutiveRenewalFailures
         syncingRetries = outcome.syncingRetries
         overrideDelayMs = outcome.overrideDelayMs
+        wakeable = outcome.wakeable
       }
       if (!this.isActive || session !== this.session) {
         return
       }
-      await this.waitForNextPoll(interval, syncingRetries, overrideDelayMs)
+      await this.waitForNextPoll(interval, syncingRetries, overrideDelayMs, wakeable)
     }
   }
 
@@ -621,6 +626,7 @@ export class MatrixClient {
     consecutiveRenewalFailures: number
     syncingRetries: number
     overrideDelayMs: number | undefined
+    wakeable: boolean
   }> {
     const isRenewalFailure = isRenewalFailedMarker(error)
     const cause = isRenewalFailure ? error.cause : error
@@ -637,7 +643,8 @@ export class MatrixClient {
         stop: true,
         consecutiveRenewalFailures,
         syncingRetries: 0,
-        overrideDelayMs: undefined
+        overrideDelayMs: undefined,
+        wakeable: true
       }
     }
 
@@ -647,6 +654,7 @@ export class MatrixClient {
       ? consecutiveRenewalFailures + 1
       : consecutiveRenewalFailures
     const overrideDelayMs = computeRetryDelayMs(isRenewalFailure, nextRenewalFailures, cause)
+    const wakeable = getMatrixErrorCode(cause) !== 'M_LIMIT_EXCEEDED'
     if (this.isActive && session === this.session) {
       logger.log(`Retry syncing... ${syncingRetries} retries so far`)
     }
@@ -655,7 +663,8 @@ export class MatrixClient {
       stop: false,
       consecutiveRenewalFailures: nextRenewalFailures,
       syncingRetries,
-      overrideDelayMs
+      overrideDelayMs,
+      wakeable
     }
   }
 
@@ -697,7 +706,8 @@ export class MatrixClient {
   private async waitForNextPoll(
     interval: number,
     syncingRetries: number,
-    overrideDelayMs?: number
+    overrideDelayMs?: number,
+    wakeable = true
   ): Promise<void> {
     const delayMs =
       overrideDelayMs ??
@@ -709,7 +719,7 @@ export class MatrixClient {
         }
         resolve()
       }, delayMs)
-      this.pollingRetry = { timer, complete: resolve }
+      this.pollingRetry = { timer, complete: resolve, wakeable }
     })
   }
 
