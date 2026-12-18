@@ -167,3 +167,24 @@ it('observes rejected asynchronous diagnostic sinks and preserves the original f
     await vi.waitFor(() => expect(console.error).toHaveBeenCalledExactlyOnceWith(failure))
   }
 })
+
+it('shares the active logger and debug flag with a second copy of the module', async () => {
+  // A page can load the CJS and ESM builds side by side; each gets its own module state.
+  vi.resetModules()
+  const copy = await import('../src')
+  expect(copy.setLogger).not.toBe(setLogger)
+
+  const sink = makeSink()
+  setLogger(sink)
+  setDebugEnabled(true)
+  new copy.Logger('Copy').log('method', 'from the copy')
+  expect(sink.log).toHaveBeenCalledExactlyOnceWith('Copy', 'method', ['from the copy'])
+  expect(copy.getDebugEnabled()).toBe(true)
+
+  const copySink = makeSink()
+  copy.setLogger(copySink)
+  copy.setDebugEnabled(false)
+  new Logger('Original').warn('method', 'from the original')
+  expect(copySink.warn).toHaveBeenCalledExactlyOnceWith('Original', 'method', ['from the original'])
+  expect(getDebugEnabled()).toBe(false)
+})

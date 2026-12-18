@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { getBeaconDirection, resolveBeaconLang, subscribeBeaconI18n } from '@ecadlabs/beacon-types'
@@ -206,7 +207,10 @@ const createAlert = (config: AlertConfig) => {
 
   initDone = true
   // Render the Alert synchronously into the Shadow DOM
-  createRoot(container).render(<AlertRoot {...config} />)
+  const root = createRoot(container)
+  flushSync(() => {
+    root.render(<AlertRoot {...config} />)
+  })
 }
 
 const openAlert = (config: AlertConfig) => {
