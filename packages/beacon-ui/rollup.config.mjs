@@ -8,31 +8,13 @@ import json from '@rollup/plugin-json'
 import postcssImport from 'postcss-import'
 
 const extensions = ['.js', '.jsx', '.ts', '.tsx']
+const externalPackages = ['@ecadlabs/beacon-core', '@ecadlabs/beacon-types', 'react', 'react-dom']
+const isExternal = (id) => externalPackages.some((pkg) => id === pkg || id.startsWith(`${pkg}/`))
 
 export default [
   {
     input: 'src/index.ts',
-    output: {
-      file: 'dist/bundle.js',
-      format: 'iife',
-      name: 'MyApp',
-      sourcemap: true
-    },
-    plugins: [
-      resolve({ extensions }),
-      commonjs(),
-      postcss({
-        inject: true,
-        minimize: true,
-        sourceMap: true
-      }),
-      typescript({ tsconfig: 'tsconfig.build.json' }),
-      terser(),
-      json()
-    ]
-  },
-  {
-    input: 'src/index.ts',
+    external: isExternal,
     output: [
       {
         file: 'dist/cjs/index.js',

@@ -104,7 +104,22 @@ export class InternalLogger implements LoggerInterface {
   }
 }
 
-let logger: LoggerInterface = new InternalLogger()
+interface BeaconLoggerSharedState {
+  logger: LoggerInterface
+}
+
+const LOGGER_GLOBAL_SYMBOL = Symbol.for('@ecadlabs/beacon-sdk/logger-state')
+
+const getSharedLoggerState = (): BeaconLoggerSharedState => {
+  const host = globalThis as Record<symbol, BeaconLoggerSharedState | undefined>
+  if (!host[LOGGER_GLOBAL_SYMBOL]) {
+    host[LOGGER_GLOBAL_SYMBOL] = {
+      logger: new InternalLogger()
+    }
+  }
+
+  return host[LOGGER_GLOBAL_SYMBOL]
+}
 
 export class Logger implements LoggerInterface {
   private readonly name: string
@@ -114,41 +129,41 @@ export class Logger implements LoggerInterface {
   }
 
   public debug(method: string, ...args: unknown[]): void {
-    logger.debug(this.name, method, args)
+    getSharedLoggerState().logger.debug(this.name, method, args)
   }
 
   public log(method: string, ...args: unknown[]): void {
-    logger.log(this.name, method, args)
+    getSharedLoggerState().logger.log(this.name, method, args)
   }
 
   public warn(method: string, ...args: unknown[]): void {
-    logger.warn(this.name, method, args)
+    getSharedLoggerState().logger.warn(this.name, method, args)
   }
 
   public error(method: string, ...args: unknown[]): void {
-    logger.error(this.name, method, args)
+    getSharedLoggerState().logger.error(this.name, method, args)
   }
 
   public time(start: boolean, label?: string | undefined): void {
-    logger.time(start, label)
+    getSharedLoggerState().logger.time(start, label)
   }
 
   public timeLog(method: string, ...args: unknown[]): void {
-    logger.timeLog(method, args)
+    getSharedLoggerState().logger.timeLog(method, args)
   }
 }
 
 const loggerWrapper: LoggerInterface = new Logger('')
 
 export const setLogger = (newLogger: LoggerInterface): void => {
-  logger = newLogger
+  getSharedLoggerState().logger = newLogger
 }
 
 export const getLogger = (): LoggerInterface => loggerWrapper
 
 /** Report a required diagnostic without changing the ordinary debug-logging policy. */
 export const reportDiagnostic = (diagnostic: LoggerDiagnostic): void => {
-  const currentLogger = logger
+  const currentLogger = getSharedLoggerState().logger
   try {
     const report = currentLogger.diagnostic?.bind(currentLogger)
     // Legacy severity methods are typed void, but JavaScript sinks may return a promise.

@@ -167,3 +167,11 @@ it('observes rejected asynchronous diagnostic sinks and preserves the original f
     await vi.waitFor(() => expect(console.error).toHaveBeenCalledExactlyOnceWith(failure))
   }
 })
+
+it('shares active logger state on globalThis across module instances', () => {
+  const sink = makeSink()
+  setLogger(sink)
+
+  const host = globalThis as Record<symbol, unknown>
+  expect(host[Symbol.for('@ecadlabs/beacon-sdk/logger-state')]).toEqual({ logger: sink })
+})
