@@ -73,7 +73,11 @@ export class PostMessageTransport<
   public static async isAvailable(): Promise<boolean> {
     return new Promise((resolve) => {
       const fn = (event: unknown): void => {
-        if (!isRecord(event)) {
+        if (
+          !isRecord(event) ||
+          event.source !== windowRef ||
+          event.origin !== windowRef.location.origin
+        ) {
           return
         }
 
