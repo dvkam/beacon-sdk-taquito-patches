@@ -242,7 +242,9 @@ describe('PostMessageTransport public availability probe', () => {
     if (!probe) {
       throw new Error('Expected availability to register its public listener')
     }
-    probe({ source: {}, origin: 'https://other.example', data: { payload: 'pong' } })
+    probe({ source: {}, origin: windowRef.location.origin, data: { payload: 'pong' } })
+    probe({ source: windowRef, origin: 'https://other.example', data: { payload: 'pong' } })
+    probe({ source: windowRef, data: { payload: 'pong' } })
     expect(windowRef.removeEventListener).not.toHaveBeenCalled()
 
     probe({
