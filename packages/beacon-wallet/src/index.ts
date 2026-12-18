@@ -16,6 +16,7 @@ export {
   WalletWalletConnectTransport,
   type WalletConnectAccountEntry
 }
+export { WalletConnectProposalRejectedError } from './transports/WalletConnectProposalRejectedError'
 export { createErrorResponseInput } from './interceptors/createErrorResponseInput'
 export {
   buildPermissionResponse,
