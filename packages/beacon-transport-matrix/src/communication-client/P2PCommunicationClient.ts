@@ -49,6 +49,9 @@ const logger = new Logger('P2PCommunicationClient')
 
 const RESPONSE_WAIT_TIME_MS: number = 60_000 // total wait time for all the probes
 
+const IDENTITY_RETIRED_MESSAGE =
+  'The Matrix account was deactivated and a new SDK identity was stored. Reload the page to connect with it; peers must pair again.'
+
 export const REGIONS_AND_SERVERS: NodeDistributions = {
   [Regions.EUROPE_WEST]: [
     'beacon-node-1.octez.io',
@@ -772,7 +775,27 @@ export class P2PCommunicationClient extends CommunicationClient {
     }
   }
 
+  private deactivationListener?: () => void | Promise<void>
+
+  // Set when the Matrix account was deactivated mid-session. The stored seed has been
+  // replaced, but the dApp or wallet client still holds the old key pair until a reload.
+  private identityRetired = false
+
+  /**
+   * Set the listener that runs after the Matrix account was deactivated during a session.
+   * By then the Matrix client is stopped and a new SDK seed is stored for the next page load
+   * (unless storing it failed). The running client keeps its key pair, and `start()` rejects
+   * until the page is reloaded. Peers paired with the old key cannot reach the new identity,
+   * so they must pair again. One listener per client: a later call replaces the earlier one.
+   */
+  public onAccountDeactivated(listener: () => void | Promise<void>): void {
+    this.deactivationListener = listener
+  }
+
   public start(): Promise<void> {
+    if (this.identityRetired) {
+      return Promise.reject(new Error(IDENTITY_RETIRED_MESSAGE))
+    }
     if (this.stopping) {
       return this.stopping.then(
         () => this.start(),
@@ -852,6 +875,35 @@ export class P2PCommunicationClient extends CommunicationClient {
           relayServer: this.currentRelayServer
         })
       }
+    })
+    client.onAccountDeactivated?.(async () => {
+      // A login that fails during startup is handled by handleStartupFailure.
+      if (
+        !this.isCurrentSession(owner) ||
+        this.matrixClient !== client ||
+        this.startingClient === client
+      ) {
+        return
+      }
+      logger.error('start', 'Matrix account deactivated mid-session')
+      this.identityRetired = true
+      this.disposeSubscriptions(client)
+      await this.stopMatrixClient(client).catch((stopError) => logger.error(stopError))
+      if (this.matrixClient === client) {
+        this.matrixClient = undefined
+      }
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      // Swapping only this client's key pair would leave the dApp or wallet client, which
+      // signs and addresses messages, on the old identity. The new seed applies on reload.
+      await this.generateNewKeyPair(session, false).catch((rotationError) =>
+        logger.error('start', 'Could not store a new SDK seed', rotationError)
+      )
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      await this.deactivationListener?.()
     })
 
     const replay = this.initialReplay
@@ -1684,7 +1736,11 @@ export class P2PCommunicationClient extends CommunicationClient {
     )
   }
 
-  private async generateNewKeyPair(session: symbol): Promise<void> {
+  /**
+   * Store a new SDK seed. With `adopt`, this client also switches to the new key pair at once;
+   * without it, the new identity applies when the page is next loaded.
+   */
+  private async generateNewKeyPair(session: symbol, adopt = true): Promise<void> {
     const newSeed = await generateGUID()
     if (session !== this.session) {
       return
@@ -1694,7 +1750,7 @@ export class P2PCommunicationClient extends CommunicationClient {
     console.warn('[BEACON] The Matrix user was deactivated. Rotating the SDK identity.')
 
     await this.storage.set(StorageKey.BEACON_SDK_SECRET_SEED, newSeed)
-    if (session !== this.session) {
+    if (session !== this.session || !adopt) {
       return
     }
     const keyPair = await getKeypairFromSeed(newSeed)
