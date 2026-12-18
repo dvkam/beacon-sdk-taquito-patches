@@ -1,6 +1,6 @@
 import { LocalStorage } from '@ecadlabs/beacon-core'
 import { ExposedPromise, generateGUID, getKeypairFromSeed } from '@ecadlabs/beacon-utils'
-import { StorageKey, TransportStatus } from '@ecadlabs/beacon-types'
+import { StorageKey, TransportStatus, TransportStatusChangedInfo } from '@ecadlabs/beacon-types'
 import { P2PTransport } from '../src/P2PTransport'
 import { P2PCommunicationClient } from '../src/communication-client/P2PCommunicationClient'
 import { MatrixHttpClient } from '../src/matrix-client/MatrixHttpClient'
@@ -312,26 +312,27 @@ describe('P2PTransport canceled startup', () => {
   })
 })
 
-describe('Matrix recovery after mid-session deactivation', () => {
+describe('Matrix deactivation during a session', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.useRealTimers()
     localStorage.clear()
   })
 
-  it.each(['success', 'failure', 'disconnect'])('handles restart %s', async (outcome) => {
+  const connectWithPeer = async (name: string) => {
     vi.useFakeTimers()
-    const storage = new LocalStorage('matrix-recovery')
+    const now = Math.floor(Date.now() / 1000)
+    const storage = new LocalStorage(name)
     const keyPair = await getKeypairFromSeed('original')
     const peer = await getKeypairFromSeed('peer')
-    const publicKey = Buffer.from(peer.publicKey).toString('hex')
+    const peerKey = Buffer.from(peer.publicKey).toString('hex')
     await storage.set(StorageKey.TRANSPORT_P2P_PEERS_DAPP, [
       {
         id: 'peer',
         type: 'p2p-pairing-response',
         name: 'Peer',
         version: '3',
-        publicKey,
+        publicKey: peerKey,
         senderId: 'sender',
         relayServer: 'relay.example'
       }
@@ -346,14 +347,13 @@ describe('Matrix recovery after mid-session deactivation', () => {
     vi.spyOn(P2PCommunicationClient.prototype, 'getBeaconInfo').mockResolvedValue({
       region: 'europe-west',
       known_servers: [],
-      timestamp: 12345
+      timestamp: now
     })
-    const listen = vi.spyOn(transport, 'listen')
-    const channel = vi.spyOn(transport, 'startOpenChannelListener')
     vi.spyOn(P2PCommunicationClient.prototype, 'getRelayServer').mockResolvedValue({
       server: 'relay.example',
-      timestamp: 12345
+      timestamp: now
     })
+    const listen = vi.spyOn(transport, 'listen')
     const login = vi
       .spyOn(MatrixUserService.prototype, 'login')
       .mockResolvedValue(loginResponse('first'))
@@ -367,41 +367,116 @@ describe('Matrix recovery after mid-session deactivation', () => {
     const connecting = transport.connect()
     await vi.advanceTimersByTimeAsync(1000)
     await connecting
-    expect(listen).toHaveBeenCalledWith(publicKey)
-    login.mockClear().mockRejectedValueOnce({ errcode: 'M_USER_DEACTIVATED' })
-    const gate = new ExposedPromise<MatrixLoginResponse>()
-    if (outcome === 'failure') {
-      login.mockRejectedValue(new Error('network'))
-    } else if (outcome === 'disconnect') {
-      login.mockReturnValueOnce(gate.promise)
-    } else {
-      login.mockResolvedValue(loginResponse('second'))
+    expect(listen).toHaveBeenCalledWith(peerKey)
+    const statuses: TransportStatusChangedInfo[] = []
+    transport.addStatusListener((info) => {
+      statuses.push(info)
+    })
+
+    return { storage, keyPair, transport, listen, login, sync, statuses }
+  }
+
+  it.each(['stored', 'not stored'] as const)(
+    'reports NOT_CONNECTED and requires a reload when the new seed is %s',
+    async (outcome) => {
+      const { storage, keyPair, transport, listen, login, sync, statuses } = await connectWithPeer(
+        `matrix-deactivated-${outcome}`
+      )
+      vi.mocked(generateGUID).mockResolvedValueOnce('rotated-seed')
+      if (outcome === 'not stored') {
+        const set = storage.set.bind(storage)
+        vi.spyOn(storage, 'set').mockImplementation(async (key, value) => {
+          if (key === StorageKey.BEACON_SDK_SECRET_SEED) {
+            throw new Error('quota exceeded')
+          }
+          await set(key, value)
+        })
+      }
+      login.mockClear().mockRejectedValue({ errcode: 'M_USER_DEACTIVATED' })
+      sync.mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+
+      await vi.advanceTimersByTimeAsync(2000)
+
+      expect(login).toHaveBeenCalledTimes(1)
+      expect(transport.connectionStatus).toBe(TransportStatus.NOT_CONNECTED)
+      expect(statuses.at(-1)).toMatchObject({
+        status: TransportStatus.NOT_CONNECTED,
+        previous: TransportStatus.CONNECTED
+      })
+      await expect(storage.get(StorageKey.BEACON_SDK_SECRET_SEED)).resolves.toBe(
+        outcome === 'stored' ? 'rotated-seed' : undefined
+      )
+      // The running client keeps one identity: the one the dApp or wallet was created with.
+      await expect((transport as any).client.getPublicKey()).resolves.toBe(
+        Buffer.from(keyPair.publicKey).toString('hex')
+      )
+
+      await expect(transport.connect()).rejects.toThrow('Reload')
+      expect(login).toHaveBeenCalledTimes(1)
+      expect(listen).toHaveBeenCalledTimes(1)
+      expect(transport.connectionStatus).toBe(TransportStatus.NOT_CONNECTED)
+      await transport.disconnect()
     }
+  )
+
+  it('does not store a new seed after a disconnect during deactivation handling', async () => {
+    const { storage, transport, login, sync } = await connectWithPeer('matrix-deactivated-stop')
+    const seed = new ExposedPromise<string>()
+    const entered = new ExposedPromise<void>()
+    vi.mocked(generateGUID).mockImplementationOnce(() => {
+      entered.resolve()
+      return seed.promise
+    })
+    login.mockClear().mockRejectedValue({ errcode: 'M_USER_DEACTIVATED' })
     sync.mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
     await vi.advanceTimersByTimeAsync(2000)
-    expect(login).toHaveBeenCalledTimes(2)
-    if (outcome === 'disconnect') {
-      await transport.disconnect()
-      gate.resolve(loginResponse('late'))
-      await vi.advanceTimersByTimeAsync(1000)
-    }
-    if (outcome === 'success') {
-      expect(listen).toHaveBeenCalledTimes(2)
-      expect(channel).toHaveBeenCalledTimes(2)
-      expect(transport.connectionStatus).toBe(TransportStatus.CONNECTED)
-      expect(transport.health).toBe('ok')
-    } else {
-      expect(transport.connectionStatus).toBe(TransportStatus.NOT_CONNECTED)
-      expect(listen).toHaveBeenCalledTimes(1)
-    }
-    if (outcome === 'failure') {
-      login.mockResolvedValue(loginResponse('retry'))
-      const retry = transport.connect()
-      await vi.advanceTimersByTimeAsync(1000)
-      await retry
-      expect(transport.connectionStatus).toBe(TransportStatus.CONNECTED)
-      expect(listen).toHaveBeenCalledTimes(2)
-    }
+    await entered.promise
+
+    await transport.disconnect()
+    seed.resolve('late-seed')
+    await vi.advanceTimersByTimeAsync(1000)
+
+    await expect(storage.get(StorageKey.BEACON_SDK_SECRET_SEED)).resolves.toBeUndefined()
+    expect(transport.connectionStatus).toBe(TransportStatus.NOT_CONNECTED)
+  })
+
+  it('rotates the identity once when the login fails during startup', async () => {
+    vi.useFakeTimers()
+    const now = Math.floor(Date.now() / 1000)
+    const storage = new LocalStorage('matrix-deactivated-startup')
+    const transport = new P2PTransport(
+      'Test',
+      await getKeypairFromSeed('original'),
+      storage,
+      {},
+      StorageKey.TRANSPORT_P2P_PEERS_DAPP
+    )
+    vi.spyOn(P2PCommunicationClient.prototype, 'getRelayServer').mockResolvedValue({
+      server: 'relay.example',
+      timestamp: now
+    })
+    vi.spyOn(P2PCommunicationClient.prototype, 'getBeaconInfo').mockResolvedValue({
+      region: 'europe-west',
+      known_servers: [],
+      timestamp: now
+    })
+    vi.spyOn(MatrixUserService.prototype, 'login')
+      .mockResolvedValueOnce(loginResponse('first'))
+      .mockRejectedValue({ errcode: 'M_USER_DEACTIVATED' })
+    vi.spyOn(MatrixEventService.prototype, 'sync').mockRejectedValue({
+      errcode: 'M_UNKNOWN_TOKEN'
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const write = vi.spyOn(storage, 'set')
+
+    const connecting = transport.connect()
+    const settled = expect(connecting).rejects.toThrow('The account is deactivated.')
+    await vi.advanceTimersByTimeAsync(2000)
+    await settled
+
+    const seedWrites = write.mock.calls.filter(([key]) => key === StorageKey.BEACON_SDK_SECRET_SEED)
+    expect(seedWrites).toHaveLength(1)
     await transport.disconnect()
   })
 })

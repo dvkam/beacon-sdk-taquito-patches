@@ -57,16 +57,17 @@ export class P2PTransport<
       ),
       new PeerManager<K>(storage, storageKey)
     )
-    this.client.onIdentityRotated?.(async () => {
-      const generation = this.connectionGeneration
-      this._isConnected = TransportStatus.CONNECTING
-      await this.client.stop()
-      if (generation !== this.connectionGeneration) {
-        return
-      }
-      await this.connectSession(generation)
-      if (generation === this.connectionGeneration) {
-        await this.updateConnectionStatus({ health: 'ok' })
+    // After a mid-session deactivation the client refuses to start until a reload, so the
+    // transport stops and reports NOT_CONNECTED instead of reconnecting.
+    this.client.onAccountDeactivated?.(async () => {
+      this.connectionGeneration = Symbol('P2P connection')
+      this.cancelConnection?.()
+      this.cancelConnection = undefined
+      const relayServer = this.relayServer
+      try {
+        await this.client.stop()
+      } finally {
+        await this.updateConnectionStatus({ status: TransportStatus.NOT_CONNECTED, relayServer })
       }
     })
   }
