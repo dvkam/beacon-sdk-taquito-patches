@@ -1,5 +1,6 @@
-import { LocalStorage } from '@ecadlabs/beacon-core'
+import { LocalStorage, getSenderId } from '@ecadlabs/beacon-core'
 import {
+  NetworkType,
   PermissionScope,
   BeaconErrorType,
   BeaconMessageType,
@@ -12,7 +13,9 @@ import {
   TransportType
 } from '@ecadlabs/beacon-types'
 import { serializeBeaconErrorToJsonRpcError } from '@ecadlabs/beacon-transport-walletconnect'
+import { getAddressFromPublicKey } from '@ecadlabs/beacon-utils'
 import { WalletClient } from '../../src/client/WalletClient'
+import { WalletConnectProposalRejectedError } from '../../src/index'
 import type { WalletRequestOutputMessage } from '../../src/types/WalletRequestOutputMessage'
 
 type EventHandler = (event: unknown) => void | Promise<void>
@@ -302,7 +305,9 @@ describe('WalletClient with walletConnectOptions', () => {
         expect(walletClient.getPendingRequests()).toHaveLength(1)
         expect(await walletClient.getPermissions()).toEqual(before)
 
-        await expect(walletClient.respondPermission(request, partial)).rejects.toThrow(/tezos_sign/)
+        const rejection = walletClient.respondPermission(request, partial)
+        await expect(rejection).rejects.toThrow(/tezos_sign/)
+        await expect(rejection).rejects.toBeInstanceOf(WalletConnectProposalRejectedError)
         expect(currentSignClient.reject).toHaveBeenCalledTimes(2)
         expect(await walletClient.getPermissions()).toEqual(before)
         expect(walletClient.getPendingRequests()).toHaveLength(0)
@@ -315,4 +320,40 @@ describe('WalletClient with walletConnectOptions', () => {
       }
     }
   )
+
+  it('keeps the previous permission when the WalletConnect session update fails', async () => {
+    const walletClient = new WalletClient({
+      name: 'Account change wallet',
+      storage: new LocalStorage(),
+      walletConnectOptions: { projectId: 'test-project-id' }
+    })
+    try {
+      await walletClient.init()
+      const delivered: WalletRequestOutputMessage[] = []
+      await walletClient.connect((message) => {
+        delivered.push(message)
+      })
+      await proposeSession(41)
+      await vi.waitFor(() => expect(delivered).toHaveLength(1))
+      await walletClient.respondPermission(delivered[0] as PermissionRequestOutput, {
+        publicKey: pk
+      })
+      const failure = new Error('relay unavailable')
+      currentSignClient.update.mockRejectedValueOnce(failure)
+
+      await expect(
+        walletClient.changeAccount(await getSenderId(DAPP_WC_PK), {
+          publicKey: 'edpktpzo8UZieYaJZgCHP6M6hKHPdWBSNqxvmEt6dwWRgxDh1EAFw9',
+          network: { type: NetworkType.MAINNET },
+          scopes: [PermissionScope.SIGN, PermissionScope.OPERATION_REQUEST]
+        })
+      ).rejects.toBe(failure)
+
+      expect((await walletClient.getPermissions()).map((permission) => permission.address)).toEqual(
+        [await getAddressFromPublicKey(pk)]
+      )
+    } finally {
+      await walletClient.destroy()
+    }
+  })
 })

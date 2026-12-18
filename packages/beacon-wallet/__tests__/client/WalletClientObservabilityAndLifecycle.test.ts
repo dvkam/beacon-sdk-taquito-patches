@@ -860,6 +860,12 @@ describe('WalletClient observability, pending requests, changeAccount, and lifec
       ])
 
       const derivedAddress = await getAddressFromPublicKey(validEdpk)
+      const send = transport.send.bind(transport)
+      const storedAtSend: string[][] = []
+      vi.spyOn(transport, 'send').mockImplementation(async (message, recipient) => {
+        storedAtSend.push((await wallet.getPermissions()).map((permission) => permission.address))
+        await send(message, recipient)
+      })
 
       await wallet.changeAccount('dapp-sender-1', {
         publicKey: validEdpk,
@@ -867,6 +873,8 @@ describe('WalletClient observability, pending requests, changeAccount, and lifec
         scopes: [PermissionScope.SIGN, PermissionScope.OPERATION_REQUEST]
       })
 
+      // Over P2P and PostMessage the permission is stored before the request goes out.
+      expect(storedAtSend).toEqual([[derivedAddress]])
       expect(transport.sentMessages).toHaveLength(1)
       const sent = transport.sentMessages[0]!
       expect(sent.peer?.publicKey).toBe('peer-pk-1')
