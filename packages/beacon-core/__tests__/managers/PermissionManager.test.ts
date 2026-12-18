@@ -189,6 +189,20 @@ describe('PermissionManager', () => {
     })
   })
 
+  describe('removePermissionsWhere', () => {
+    it('removes only the rows the predicate selects', async () => {
+      const shared = { accountIdentifier: 'acc1', scopes: [], blockchainIdentifier: 'chain' }
+      const a = { ...shared, senderId: 's1', sender: { name: 'A' } } as unknown as PermissionInfo
+      const b = { ...shared, senderId: 's2', sender: { name: 'B' } } as unknown as PermissionInfo
+      await manager.addPermission(a)
+      await manager.addPermission(b)
+
+      await manager.removePermissionsWhere((permission) => permission.senderId === 's1')
+
+      await expect(manager.getPermissions()).resolves.toEqual([b])
+    })
+  })
+
   describe('removeAllPermissions', () => {
     it('clears out all stored permissions', async () => {
       const p1 = {

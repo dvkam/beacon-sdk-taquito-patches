@@ -129,6 +129,28 @@ describe('Wallet peer sender IDs', () => {
     }
   })
 
+  it('removePeer() keeps another dApp permission for the same account identifier', async () => {
+    const { wallet, storage } = await setup()
+    const sharedAccount = (senderId: string): PermissionInfo => ({
+      ...permission(senderId),
+      accountIdentifier: 'shared-account'
+    })
+    try {
+      await storage.set(StorageKey.PERMISSION_LIST, [
+        sharedAccount('known-sender'),
+        sharedAccount('other-sender')
+      ])
+
+      await wallet.removePeer(known)
+
+      await expect(storage.get(StorageKey.PERMISSION_LIST)).resolves.toEqual([
+        sharedAccount('other-sender')
+      ])
+    } finally {
+      await wallet.destroy()
+    }
+  })
+
   it('checks wallet peer storage and correlated response types', () => {
     const diagnostics = typeCheckInline(`
       import {
