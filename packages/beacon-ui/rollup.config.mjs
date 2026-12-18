@@ -19,6 +19,7 @@ export default [
       {
         file: 'dist/cjs/index.js',
         format: 'cjs',
+        externalLiveBindings: false,
         sourcemap: true
       },
       {
