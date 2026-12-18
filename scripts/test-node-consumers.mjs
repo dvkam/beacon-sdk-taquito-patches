@@ -44,9 +44,11 @@ function runAsyncCapture(args, cwd, { timeout = 180_000 } = {}) {
     })
     const stdout = []
     const stderr = []
+    let timedOut = false
+    // Settle on 'close' even after a timeout, so the child has exited before cleanup.
     const timer = setTimeout(() => {
+      timedOut = true
       child.kill('SIGTERM')
-      rejectResult(new Error(`Child process timed out after ${timeout}ms: ${args.join(' ')}`))
     }, timeout)
     child.stdout.on('data', (chunk) => stdout.push(chunk))
     child.stderr.on('data', (chunk) => stderr.push(chunk))
@@ -58,6 +60,10 @@ function runAsyncCapture(args, cwd, { timeout = 180_000 } = {}) {
       clearTimeout(timer)
       const errText = Buffer.concat(stderr).toString('utf8')
       if (errText) process.stderr.write(errText)
+      if (timedOut) {
+        rejectResult(new Error(`Child process timed out after ${timeout}ms: ${args.join(' ')}`))
+        return
+      }
       if (code !== 0) {
         rejectResult(
           new Error(
@@ -71,16 +77,30 @@ function runAsyncCapture(args, cwd, { timeout = 180_000 } = {}) {
   })
 }
 
+// Stops starting new items after the first failure, but waits for the ones already
+// running, so the caller's cleanup never deletes a directory a child still writes to.
 async function mapWithConcurrency(items, concurrency, fn) {
   const results = new Array(items.length)
   let nextIndex = 0
+  let failed = false
   async function worker() {
-    while (nextIndex < items.length) {
+    while (!failed && nextIndex < items.length) {
       const index = nextIndex++
-      results[index] = await fn(items[index])
+      try {
+        results[index] = await fn(items[index])
+      } catch (error) {
+        failed = true
+        throw error
+      }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()))
+  const settled = await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
+  )
+  const rejection = settled.find((outcome) => outcome.status === 'rejected')
+  if (rejection) {
+    throw rejection.reason
+  }
   return results
 }
 
