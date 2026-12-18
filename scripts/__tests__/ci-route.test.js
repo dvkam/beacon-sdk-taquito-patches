@@ -8,6 +8,7 @@ test('ci-route: docs-only PR runs primary Node 24 and skips e2e', async () => {
     changedFiles: ['README.md', 'docs/guide.md']
   })
   assert.equal(res.run_build_and_unit, true)
+  assert.equal(res.node_matrix[0]['check-name'], 'build-and-unit')
   assert.equal(res.run_e2e, false)
   assert.equal(res.run_e2e_ui, false)
   assert.deepEqual(
@@ -86,4 +87,44 @@ test('ci-telemetry: formats sorted Markdown stage table', async () => {
   ])
   assert.match(md, /\| build-and-unit \(Node 24\) \| build \| pass \| 24\.1 \|/)
   assert.match(md, /Total recorded stage time: \*\*42\.5s\*\*/)
+})
+
+test('telemetry fails when a command cannot be launched', () => {
+  const { spawnSync } = require('node:child_process')
+  const { mkdtempSync, rmSync, readFileSync } = require('node:fs')
+  const { tmpdir } = require('node:os')
+  const { join } = require('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'ci-stage-'))
+  try {
+    const file = join(dir, 'result.jsonl')
+    const result = spawnSync(process.execPath, [
+      require.resolve('../ci-telemetry.mjs'),
+      'run',
+      '--file',
+      file,
+      '--',
+      join(dir, 'missing')
+    ])
+    const record = JSON.parse(readFileSync(file, 'utf8'))
+    assert.deepEqual([result.status, record.status, record.exit_code], [1, 'fail', 1])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('build inputs trigger browser tests even without source changes', async () => {
+  const { routeCi } = await import('../ci-route.mjs')
+  for (const file of [
+    'packages/beacon-ui/rollup.config.mjs',
+    'packages/beacon-ui/vite.config.ts',
+    'assets/alert/alert.css',
+    'tsconfig.json',
+    'scripts/workspace-utils.mjs'
+  ]) {
+    const result = routeCi({ eventName: 'pull_request', changedFiles: [file] })
+    assert.equal(result.run_e2e, true, file)
+    if (file.startsWith('packages/beacon-ui/') || file.startsWith('assets/')) {
+      assert.equal(result.run_e2e_ui, true, file)
+    }
+  }
 })

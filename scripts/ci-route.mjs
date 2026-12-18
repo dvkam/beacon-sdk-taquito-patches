@@ -8,9 +8,11 @@ const ALL_NODE_ENTRIES = [
   { node: 26, 'check-name': 'build-and-unit (Node 26)' }
 ]
 
-const PRIMARY_NODE_ENTRIES = [{ node: 24, 'check-name': 'build-and-unit (Node 24)' }]
+// Even a single-node matrix must publish the required branch protection check.
+const PRIMARY_NODE_ENTRIES = [{ node: 24, 'check-name': 'build-and-unit' }]
 
 const E2E_UI_PATTERNS = [
+  /^assets\//,
   /^packages\/beacon-ui\//,
   /^packages\/beacon-dapp\/src\/events\.ts$/,
   /^e2e\/ui-viewport-rendering\.spec\.ts$/,
@@ -32,6 +34,9 @@ const DOCS_ONLY_PATTERNS = [
 ]
 
 const E2E_TRIGGER_PATTERNS = [
+  /^packages\/[^/]+\/(rollup|vite)\.config\./,
+  /^tsconfig.*\.json$/,
+  /^scripts\/workspace-utils\.mjs$/,
   /^packages\/[^/]+\/src\//,
   /^packages\/[^/]+\/package\.json$/,
   /^packages\/[^/]+\/tsconfig.*\.json$/,
@@ -85,11 +90,12 @@ export function routeCi({
   const docsOnly = changedFiles.every((file) =>
     DOCS_ONLY_PATTERNS.some((pattern) => pattern.test(file))
   )
-  const needsE2e = changedFiles.some((file) =>
-    E2E_TRIGGER_PATTERNS.some((pattern) => pattern.test(file))
+  const needsE2eUi = changedFiles.some((file) =>
+    E2E_UI_PATTERNS.some((pattern) => pattern.test(file))
   )
-  const needsE2eUi =
-    needsE2e && changedFiles.some((file) => E2E_UI_PATTERNS.some((pattern) => pattern.test(file)))
+  const needsE2e =
+    needsE2eUi ||
+    changedFiles.some((file) => E2E_TRIGGER_PATTERNS.some((pattern) => pattern.test(file)))
 
   return {
     run_build_and_unit: true,
