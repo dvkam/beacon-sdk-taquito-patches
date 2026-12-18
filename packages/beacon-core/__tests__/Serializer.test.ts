@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import bs58check from 'bs58check'
 import { describe, expect, it } from 'vitest'
 import { Serializer } from '../src/Serializer'
+import { SerializerSizeLimitError } from '../src/errors/SerializerSizeLimitError'
 
 const serializer = new Serializer()
 
@@ -58,12 +59,34 @@ describe('Beacon message serialization', () => {
 
   it('rejects oversized encoded payloads before decoding', async () => {
     const oversized = '1'.repeat(1024 * 1024 + 1)
-    await expect(serializer.deserialize(oversized)).rejects.toThrow(/maximum length/i)
+    await expect(serializer.deserialize(oversized)).rejects.toThrow(
+      expect.objectContaining({
+        name: 'SerializerSizeLimitError',
+        operation: 'deserialize',
+        limit: 1024 * 1024,
+        size: 1024 * 1024 + 1
+      })
+    )
   })
 
-  it('rejects oversized payloads before encoding so serialize and deserialize bounds stay symmetric', async () => {
-    const oversizedMessage = { payload: 'x'.repeat(800 * 1024) }
-    await expect(serializer.serialize(oversizedMessage)).rejects.toThrow(/maximum size/i)
+  // {"p":"…"} adds 8 bytes of JSON around the string.
+  const messageOfBytes = (bytes: number) => ({ p: 'x'.repeat(bytes - 8) })
+
+  it(
+    'round-trips the largest message, which encodes to exactly the 1 MiB wire limit',
+    { timeout: 60_000 },
+    async () => {
+      const message = messageOfBytes(767_813)
+      const encoded = await serializer.serialize(message)
+      expect(encoded).toHaveLength(1024 * 1024)
+      expect(await serializer.deserialize(encoded)).toEqual(message)
+    }
+  )
+
+  it('rejects a message one byte over the limit before encoding', async () => {
+    const error = await serializer.serialize(messageOfBytes(767_814)).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(SerializerSizeLimitError)
+    expect(error).toMatchObject({ operation: 'serialize', limit: 767_813, size: 767_814 })
   })
 
   it('encodes and decodes large operation requests faster than the legacy codec', async () => {
