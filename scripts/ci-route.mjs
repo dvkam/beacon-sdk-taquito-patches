@@ -14,8 +14,11 @@ const E2E_UI_PATTERNS = [
   /^packages\/beacon-ui\//,
   /^packages\/beacon-dapp\/src\/events\.ts$/,
   /^e2e\/ui-viewport-rendering\.spec\.ts$/,
+  /^examples\//,
+  /^scripts\/static-server\.js$/,
   /^playwright\.config\.ts$/,
-  /^webpack\.config\.js$/,
+  /^webpack.*\.js$/,
+  /^packages\/[^/]+\/webpack.*\.js$/,
   /^package\.json$/,
   /^package-lock\.json$/
 ]
@@ -32,9 +35,12 @@ const E2E_TRIGGER_PATTERNS = [
   /^packages\/[^/]+\/src\//,
   /^packages\/[^/]+\/package\.json$/,
   /^packages\/[^/]+\/tsconfig.*\.json$/,
+  /^packages\/[^/]+\/webpack.*\.js$/,
   /^e2e\//,
+  /^examples\//,
+  /^scripts\/static-server\.js$/,
   /^playwright\.config\.ts$/,
-  /^webpack\.config\.js$/,
+  /^webpack.*\.js$/,
   /^server\.ts$/,
   /^package\.json$/,
   /^package-lock\.json$/,
@@ -60,7 +66,7 @@ export function routeCi({
     return {
       run_build_and_unit: runBuildAndUnit,
       run_e2e: runE2e,
-      run_e2e_ui: runE2e && runE2eUiInput === 'true',
+      run_e2e_ui: runE2e && runE2eUiInput !== 'false',
       node_matrix: nodeMatrix.length > 0 ? nodeMatrix : PRIMARY_NODE_ENTRIES,
       reason: `workflow_dispatch(target_job=${targetJob}, node=${targetNode})`
     }

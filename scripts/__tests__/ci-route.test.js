@@ -41,6 +41,18 @@ test('ci-route: UI PR runs full Node matrix, e2e smoke, and e2e:ui', async () =>
   assert.equal(res.run_e2e_ui, true)
 })
 
+test('ci-route: examples, static server, and webpack config trigger e2e + e2e:ui', async () => {
+  const { routeCi } = await import('../ci-route.mjs')
+  for (const file of ['examples/dapp.html', 'scripts/static-server.js', 'webpack.dapp.config.js']) {
+    const res = routeCi({
+      eventName: 'pull_request',
+      changedFiles: [file]
+    })
+    assert.equal(res.run_e2e, true, `expected run_e2e for ${file}`)
+    assert.equal(res.run_e2e_ui, true, `expected run_e2e_ui for ${file}`)
+  }
+})
+
 test('ci-route: workflow_dispatch supports targeted single-job and single-node reruns', async () => {
   const { routeCi } = await import('../ci-route.mjs')
   const res = routeCi({
@@ -55,6 +67,15 @@ test('ci-route: workflow_dispatch supports targeted single-job and single-node r
     res.node_matrix.map((e) => e.node),
     [26]
   )
+
+  const defaultDispatch = routeCi({
+    eventName: 'workflow_dispatch',
+    targetJob: 'all',
+    targetNode: 'all',
+    runE2eUiInput: 'auto'
+  })
+  assert.equal(defaultDispatch.run_e2e, true)
+  assert.equal(defaultDispatch.run_e2e_ui, true)
 })
 
 test('ci-telemetry: formats sorted Markdown stage table', async () => {
