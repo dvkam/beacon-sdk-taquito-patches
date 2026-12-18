@@ -41,16 +41,19 @@ function runPackageScript(pkg) {
   return new Promise((resolve) => {
     const command = npmExecPath ? process.execPath : 'npm'
     const args = npmExecPath ? [npmExecPath, 'run', scriptName] : ['run', scriptName]
+    // One package at a time streams its output, so a hung run shows where it stopped.
+    // Parallel runs buffer each package and print it whole to keep logs readable.
+    const streamOutput = maxConcurrency === 1
     const child = spawn(command, args, {
       cwd: pkg.directory,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: streamOutput ? 'inherit' : ['ignore', 'pipe', 'pipe'],
       env: process.env
     })
 
     const stdoutChunks = []
     const stderrChunks = []
-    child.stdout.on('data', (chunk) => stdoutChunks.push(chunk))
-    child.stderr.on('data', (chunk) => stderrChunks.push(chunk))
+    child.stdout?.on('data', (chunk) => stdoutChunks.push(chunk))
+    child.stderr?.on('data', (chunk) => stderrChunks.push(chunk))
 
     child.on('error', (error) => {
       resolve({
