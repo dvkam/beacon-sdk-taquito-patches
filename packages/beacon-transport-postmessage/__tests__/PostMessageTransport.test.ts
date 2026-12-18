@@ -200,3 +200,63 @@ it('deduplicates init and reinstalls one message listener after unsubscribe', as
     vi.restoreAllMocks()
   }
 })
+
+describe('PostMessageTransport.isAvailable', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.clearAllTimers()
+    vi.useRealTimers()
+  })
+
+  it('ignores pong messages from untrusted origins or sources', async () => {
+    vi.useFakeTimers()
+    const { windowRef } = await import('@ecadlabs/beacon-core')
+    const listeners: ((event: unknown) => void)[] = []
+    vi.spyOn(windowRef, 'addEventListener').mockImplementation((type, listener) => {
+      if (type === 'message' && typeof listener === 'function') {
+        listeners.push(listener as (event: unknown) => void)
+      }
+    })
+    vi.spyOn(windowRef, 'removeEventListener').mockImplementation(() => undefined)
+    vi.spyOn(windowRef, 'postMessage').mockImplementation(() => undefined)
+
+    const availability = PostMessageTransport.isAvailable()
+    expect(listeners).toHaveLength(1)
+
+    // Untrusted origin
+    listeners[0]({ source: windowRef, origin: 'https://evil.example', data: { payload: 'pong' } })
+    // Untrusted source
+    listeners[0]({
+      source: {},
+      origin: windowRef.location.origin,
+      data: { payload: 'pong' }
+    })
+
+    await vi.advanceTimersByTimeAsync(500)
+    await expect(availability).resolves.toBe(false)
+  })
+
+  it('resolves true when pong comes from windowRef and same origin', async () => {
+    vi.useFakeTimers()
+    const { windowRef } = await import('@ecadlabs/beacon-core')
+    const listeners: ((event: unknown) => void)[] = []
+    vi.spyOn(windowRef, 'addEventListener').mockImplementation((type, listener) => {
+      if (type === 'message' && typeof listener === 'function') {
+        listeners.push(listener as (event: unknown) => void)
+      }
+    })
+    vi.spyOn(windowRef, 'removeEventListener').mockImplementation(() => undefined)
+    vi.spyOn(windowRef, 'postMessage').mockImplementation(() => undefined)
+
+    const availability = PostMessageTransport.isAvailable()
+    expect(listeners).toHaveLength(1)
+
+    listeners[0]({
+      source: windowRef,
+      origin: windowRef.location.origin,
+      data: { payload: 'pong' }
+    })
+
+    await expect(availability).resolves.toBe(true)
+  })
+})

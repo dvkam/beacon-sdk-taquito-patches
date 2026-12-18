@@ -272,6 +272,26 @@ describe('asymmetric encryption', () => {
       openCryptobox(Buffer.from(encrypted, 'hex'), keypair2.publicKey, keypair2.secretKey)
     ).rejects.toThrow('Decryption failed')
   })
+
+  it('decrypts hex string output directly from sealCryptobox', async () => {
+    const keypair = await getKeypairFromSeed('hex string roundtrip')
+    const encrypted = await sealCryptobox('hex-string-message', keypair.publicKey)
+    const decrypted = await openCryptobox(encrypted, keypair.publicKey, keypair.secretKey)
+    expect(decrypted).toBe('hex-string-message')
+  })
+
+  it('rejects truncated buffers and malformed hex strings with Decryption failed', async () => {
+    const keypair = await getKeypairFromSeed('truncated payload')
+    await expect(
+      openCryptobox(Buffer.alloc(47), keypair.publicKey, keypair.secretKey)
+    ).rejects.toThrow('Decryption failed')
+    await expect(
+      openCryptobox('not-valid-hex!', keypair.publicKey, keypair.secretKey)
+    ).rejects.toThrow('Decryption failed')
+    await expect(openCryptobox('abc', keypair.publicKey, keypair.secretKey)).rejects.toThrow(
+      'Decryption failed'
+    )
+  })
 })
 
 describe('signMessage', () => {
