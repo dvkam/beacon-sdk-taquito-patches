@@ -5,7 +5,9 @@ import {
 } from '@ecadlabs/beacon-transport-walletconnect'
 import {
   AcknowledgeResponse,
+  BeaconErrorType,
   BeaconMessageType,
+  ChangeAccountRequest,
   ConnectionContext,
   DisconnectMessage,
   ErrorResponse,
@@ -26,8 +28,14 @@ import {
   TransportStatus,
   TransportType
 } from '@ecadlabs/beacon-types'
-import { KeyPair, generateGUID, getAddressFromPublicKey } from '@ecadlabs/beacon-utils'
+import {
+  KeyPair,
+  generateGUID,
+  getAddressFromPublicKey,
+  isPublicKeySC
+} from '@ecadlabs/beacon-utils'
 import type { ProposalTypes, SessionTypes, SignClientTypes } from '@walletconnect/types'
+import { WalletConnectProposalRejectedError } from './WalletConnectProposalRejectedError'
 import { WalletConnectWalletCommunicationClient } from './WalletConnectWalletCommunicationClient'
 
 const logger = new Logger('WalletWalletConnectTransport')
@@ -35,6 +43,11 @@ const TEZOS_NAMESPACE = 'tezos'
 const DEFAULT_METHODS = ['tezos_getAccounts', 'tezos_send', 'tezos_sign']
 const DEFAULT_EVENTS = ['chainChanged', 'accountsChanged', 'requestAcknowledged']
 const WC_USER_DISCONNECTED = { code: 6000, message: 'User disconnected.' }
+// WalletConnect SDK error codes. The wallet package does not depend on @walletconnect/utils.
+const WC_UNAUTHORIZED_METHOD = 3001
+const WC_USER_REJECTED_METHODS = 5002
+const WC_UNSUPPORTED_METHODS = 5101
+const JSON_RPC_METHOD_NOT_FOUND = -32601
 const MAX_SEEN_SESSION_REQUESTS = 1000
 
 type SignClientInstance = Awaited<ReturnType<typeof initWalletConnectSignClient>>
@@ -112,7 +125,8 @@ const extractScopesFromMethods = (methods: readonly string[]): PermissionScope[]
     scopes.push(PermissionScope.SIGN)
   }
 
-  return scopes.length > 0 ? scopes : [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+  // tezos_getAccounts alone needs no signing scope.
+  return scopes
 }
 
 const formatNamespaceAccounts = (
@@ -131,6 +145,14 @@ const formatNamespaceAccounts = (
   return uniqueStrings(formatted)
 }
 
+// The approval does not store beacon_sdk_version. A restored session whose namespace already
+// lists a public key keeps that account format in later updates.
+const includesPublicKeys = (session: SessionTypes.Struct | undefined): boolean =>
+  Boolean(session?.sessionProperties?.beacon_sdk_version) ||
+  (session?.namespaces?.[TEZOS_NAMESPACE]?.accounts ?? []).some((entry) =>
+    isPublicKeySC(entry.split(':')[2] ?? '')
+  )
+
 const resolvePermissionAccount = async (
   permResponse: PermissionResponse
 ): Promise<{ publicKey?: string; address: string }> => {
@@ -145,20 +167,64 @@ const resolvePermissionAccount = async (
   }
 }
 
+const getGrantedMethods = (scopes: readonly PermissionScope[]): string[] => {
+  const granted: string[] = ['tezos_getAccounts']
+  if (scopes.includes(PermissionScope.OPERATION_REQUEST)) {
+    granted.push('tezos_send')
+  }
+  if (scopes.includes(PermissionScope.SIGN)) {
+    granted.push('tezos_sign')
+  }
+
+  return granted
+}
+
+const ungrantedMethods = (pending: PendingProposal, granted: ReadonlySet<string>): string[] =>
+  (pending.requiredTezos?.methods ?? []).filter((method) => !granted.has(method))
+
+type ProposalApprovalResult =
+  | {
+      kind: 'approve'
+      accounts: string[]
+      methods: string[]
+      events: string[]
+      sessionProperties?: { algo: string; address: string; pubkey: string }
+    }
+  | {
+      kind: 'reject'
+      reason: { code: number; message: string; data?: string }
+    }
+
 const buildProposalApprovalPayload = async (
   pending: PendingProposal,
   permResponse: PermissionResponse
-) => {
+): Promise<ProposalApprovalResult> => {
+  const grantedMethods = getGrantedMethods(permResponse.scopes)
+  const grantedSet = new Set(grantedMethods)
+  const requiredMethods = pending.requiredTezos?.methods ?? []
+  const unsatisfiedRequired = ungrantedMethods(pending, grantedSet)
+  if (unsatisfiedRequired.length > 0) {
+    return {
+      kind: 'reject',
+      reason: {
+        code: WC_USER_REJECTED_METHODS,
+        message: `Required methods not granted: ${unsatisfiedRequired.join(', ')}`,
+        data: serializeBeaconErrorToJsonRpcError(BeaconErrorType.NOT_GRANTED_ERROR).data
+      }
+    }
+  }
+
+  // Approve what the dApp asked for, limited to what the grant covers.
+  const methods = uniqueStrings([
+    ...requiredMethods,
+    ...(pending.optionalTezos?.methods ?? [])
+  ]).filter((method) => grantedSet.has(method))
+
   const { publicKey, address } = await resolvePermissionAccount(permResponse)
   const chains = uniqueStrings([
     ...(pending.requiredTezos?.chains ?? []),
     ...(pending.optionalTezos?.chains ?? []),
     `${TEZOS_NAMESPACE}:${permResponse.network.type}`
-  ])
-  const methods = uniqueStrings([
-    ...(pending.requiredTezos?.methods ?? []),
-    ...(pending.optionalTezos?.methods ?? []),
-    ...DEFAULT_METHODS
   ])
   const events = uniqueStrings([
     ...(pending.requiredTezos?.events ?? []),
@@ -175,7 +241,57 @@ const buildProposalApprovalPayload = async (
   const sessionProperties =
     publicKey && address ? { algo: 'ed25519', address, pubkey: publicKey } : undefined
 
-  return { accounts, methods, events, sessionProperties }
+  return { kind: 'approve', accounts, methods, events, sessionProperties }
+}
+
+const buildSessionBeaconMessage = (
+  id: string,
+  meta: SessionPeerMetadata,
+  session: SessionTypes.Struct,
+  chainId: string,
+  request: { method: string; params: unknown }
+): PermissionRequest | OperationRequest | SignPayloadRequest | undefined => {
+  const requestParams = isRecord(request.params) ? request.params : {}
+  const network = { type: parseNetworkType(chainId) }
+  const sourceAddress = typeof requestParams.account === 'string' ? requestParams.account : ''
+  const base = { id, version: '2', senderId: meta.senderId }
+  if (request.method === 'tezos_getAccounts') {
+    return {
+      ...base,
+      type: BeaconMessageType.PermissionRequest,
+      appMetadata: {
+        senderId: meta.senderId,
+        name: session.peer.metadata.name,
+        icon: session.peer.metadata.icons?.[0]
+      },
+      network,
+      scopes: extractScopesFromMethods(meta.methods)
+    }
+  }
+  if (request.method === 'tezos_send') {
+    return {
+      ...base,
+      type: BeaconMessageType.OperationRequest,
+      network,
+      operationDetails: Array.isArray(requestParams.operations)
+        ? (requestParams.operations as TezosOperation[])
+        : [],
+      sourceAddress
+    }
+  }
+  if (request.method === 'tezos_sign') {
+    const payload = typeof requestParams.payload === 'string' ? requestParams.payload : ''
+
+    return {
+      ...base,
+      type: BeaconMessageType.SignPayloadRequest,
+      signingType: inferSigningType(payload),
+      payload,
+      sourceAddress
+    }
+  }
+
+  return undefined
 }
 
 export class WalletWalletConnectTransport extends Transport<
@@ -421,15 +537,17 @@ export class WalletWalletConnectTransport extends Transport<
     }
 
     if (deserialized.type === BeaconMessageType.Disconnect) {
-      if (peer) {
-        const topic = this.topicByPeerPublicKey.get(peer.publicKey)
-        if (topic) {
-          this.clearTopic(topic)
-          await signClient.disconnect({ topic, reason: WC_USER_DISCONNECTED })
-          this.sessionMetaByTopic.delete(topic)
-          this.topicByPeerPublicKey.delete(peer.publicKey)
-        }
-      }
+      await this.handleDisconnectPeer(signClient, peer)
+
+      return
+    }
+
+    if (deserialized.type === BeaconMessageType.ChangeAccountRequest) {
+      await this.handleChangeAccountRequest(
+        signClient,
+        deserialized as unknown as ChangeAccountRequest,
+        peer
+      )
 
       return
     }
@@ -487,9 +605,83 @@ export class WalletWalletConnectTransport extends Transport<
     }
   }
 
+  private async handleDisconnectPeer(
+    signClient: SignClientInstance,
+    peer?: ExtendedWalletConnectPairingRequest
+  ): Promise<void> {
+    if (!peer) {
+      return
+    }
+    const topic = this.topicByPeerPublicKey.get(peer.publicKey)
+    if (!topic) {
+      return
+    }
+    this.clearTopic(topic)
+    await signClient.disconnect({ topic, reason: WC_USER_DISCONNECTED })
+    this.sessionMetaByTopic.delete(topic)
+    this.topicByPeerPublicKey.delete(peer.publicKey)
+  }
+
+  private async handleChangeAccountRequest(
+    signClient: SignClientInstance,
+    changeReq: ChangeAccountRequest,
+    peer?: ExtendedWalletConnectPairingRequest
+  ): Promise<void> {
+    if (changeReq.walletType === 'abstracted_account') {
+      throw new Error('WalletConnect sessions do not support abstracted account switches')
+    }
+    const topic = this.resolveTopicForPeer(signClient, peer)
+    if (!topic) {
+      throw new Error('No active WalletConnect session for peer')
+    }
+    const address =
+      changeReq.address ??
+      (changeReq.publicKey ? await getAddressFromPublicKey(changeReq.publicKey) : undefined)
+    if (!address) {
+      throw new Error('ChangeAccountRequest must include an address or publicKey')
+    }
+    await this.updateSessionAccounts(
+      topic,
+      [
+        {
+          network: changeReq.network.type,
+          address,
+          ...(changeReq.publicKey ? { publicKey: changeReq.publicKey } : {})
+        }
+      ],
+      changeReq.scopes
+    )
+  }
+
+  private resolveTopicForPeer(
+    signClient: SignClientInstance,
+    peer?: ExtendedWalletConnectPairingRequest
+  ): string | undefined {
+    if (!peer) {
+      return undefined
+    }
+    const cached = this.topicByPeerPublicKey.get(peer.publicKey)
+    if (cached && !this.closedTopics.has(cached)) {
+      return cached
+    }
+    const session = signClient.session
+      .getAll()
+      .find(
+        (entry) => entry.peer?.publicKey === peer.publicKey && !this.closedTopics.has(entry.topic)
+      )
+    if (session) {
+      this.topicByPeerPublicKey.set(peer.publicKey, session.topic)
+
+      return session.topic
+    }
+
+    return undefined
+  }
+
   public async updateSessionAccounts(
     topic: string,
-    accounts: readonly WalletConnectAccountEntry[]
+    accounts: readonly WalletConnectAccountEntry[],
+    scopes?: readonly PermissionScope[]
   ): Promise<void> {
     const generation = this.generation
     const signClient = await this.ensureSignClient()
@@ -501,18 +693,22 @@ export class WalletWalletConnectTransport extends Transport<
       return
     }
     const formattedAccounts = formatNamespaceAccounts(accounts, meta.hasBeaconSdkVersion)
+    const methods = scopes ? getGrantedMethods(scopes) : meta.methods
 
     const { acknowledged } = await signClient.update({
       topic,
       namespaces: {
         [TEZOS_NAMESPACE]: {
           accounts: formattedAccounts,
-          methods: meta.methods,
+          methods,
           events: meta.events
         }
       }
     })
     await acknowledged()
+    if (scopes && generation === this.generation && !this.closedTopics.has(topic)) {
+      meta.methods = methods
+    }
   }
 
   private async ensureSignClient(): Promise<SignClientInstance> {
@@ -568,6 +764,31 @@ export class WalletWalletConnectTransport extends Transport<
     this.listenersAttached = false
   }
 
+  private async rejectUnsupportedRequiredProposal(
+    proposalId: number,
+    generation: number,
+    requiredTezos?: ProposalTypes.BaseRequiredNamespace
+  ): Promise<boolean> {
+    const unsupportedRequired = (requiredTezos?.methods ?? []).filter(
+      (method) => !DEFAULT_METHODS.includes(method)
+    )
+    if (unsupportedRequired.length === 0) {
+      return false
+    }
+    const signClient = await this.ensureSignClient()
+    if (generation === this.generation) {
+      await signClient.reject({
+        id: proposalId,
+        reason: {
+          code: WC_UNSUPPORTED_METHODS,
+          message: `Unsupported required methods: ${unsupportedRequired.join(', ')}`
+        }
+      })
+    }
+
+    return true
+  }
+
   private async handleSessionProposal(
     event: SignClientTypes.EventArguments['session_proposal']
   ): Promise<void> {
@@ -582,6 +803,9 @@ export class WalletWalletConnectTransport extends Transport<
 
     const requiredTezos = params.requiredNamespaces?.[TEZOS_NAMESPACE]
     const optionalTezos = params.optionalNamespaces?.[TEZOS_NAMESPACE]
+    if (await this.rejectUnsupportedRequiredProposal(proposalId, generation, requiredTezos)) {
+      return
+    }
     const hasBeaconSdkVersion = Boolean(params.sessionProperties?.beacon_sdk_version)
 
     const pending: PendingProposal = {
@@ -684,8 +908,11 @@ export class WalletWalletConnectTransport extends Transport<
 
     const meta = await this.getOrBuildSessionMeta(signClient, topic, session)
     const method = params.request.method
-    const requestParams = isRecord(params.request.params) ? params.request.params : {}
-    const networkType = parseNetworkType(params.chainId)
+    if (!DEFAULT_METHODS.includes(method) || !meta.methods.includes(method)) {
+      await this.respondMethodError(signClient, topic, wcRequestId, method, isCurrent)
+
+      return
+    }
     const beaconId = await generateGUID()
 
     if (!isCurrent()) {
@@ -700,52 +927,17 @@ export class WalletWalletConnectTransport extends Transport<
       senderId: meta.senderId
     })
 
-    let beaconMessage: PermissionRequest | OperationRequest | SignPayloadRequest | undefined
-
-    if (method === 'tezos_getAccounts') {
-      beaconMessage = {
-        id: beaconId,
-        version: '2',
-        senderId: meta.senderId,
-        type: BeaconMessageType.PermissionRequest,
-        appMetadata: {
-          senderId: meta.senderId,
-          name: session.peer.metadata.name,
-          icon: session.peer.metadata.icons?.[0]
-        },
-        network: { type: networkType },
-        scopes: extractScopesFromMethods(meta.methods)
-      }
-    } else if (method === 'tezos_send') {
-      const sourceAddress = typeof requestParams.account === 'string' ? requestParams.account : ''
-      const operationDetails = Array.isArray(requestParams.operations)
-        ? (requestParams.operations as TezosOperation[])
-        : []
-      beaconMessage = {
-        id: beaconId,
-        version: '2',
-        senderId: meta.senderId,
-        type: BeaconMessageType.OperationRequest,
-        network: { type: networkType },
-        operationDetails,
-        sourceAddress
-      }
-    } else if (method === 'tezos_sign') {
-      const sourceAddress = typeof requestParams.account === 'string' ? requestParams.account : ''
-      const payload = typeof requestParams.payload === 'string' ? requestParams.payload : ''
-      beaconMessage = {
-        id: beaconId,
-        version: '2',
-        senderId: meta.senderId,
-        type: BeaconMessageType.SignPayloadRequest,
-        signingType: inferSigningType(payload),
-        payload,
-        sourceAddress
-      }
-    }
+    const beaconMessage = buildSessionBeaconMessage(
+      beaconId,
+      meta,
+      session,
+      params.chainId,
+      params.request
+    )
 
     if (!beaconMessage) {
       this.pendingByBeaconId.delete(beaconId)
+      await this.respondMethodError(signClient, topic, wcRequestId, method, isCurrent)
 
       return
     }
@@ -758,6 +950,52 @@ export class WalletWalletConnectTransport extends Transport<
     if (isCurrent() && this.pendingByBeaconId.has(beaconId)) {
       await this.notifyListeners(serialized, context)
     }
+  }
+
+  /**
+   * Answer a request for a method this adapter does not implement (-32601) or the session did
+   * not grant (3001). The data field carries the Beacon error type, so a Beacon dApp reports
+   * UNKNOWN_ERROR or NOT_GRANTED_ERROR instead of ABORTED_ERROR.
+   */
+  private async respondMethodError(
+    signClient: SignClientInstance,
+    topic: string,
+    wcRequestId: number,
+    method: string,
+    isCurrent: () => boolean
+  ): Promise<void> {
+    if (!isCurrent()) {
+      return
+    }
+    const implemented = DEFAULT_METHODS.includes(method)
+    const { data } = serializeBeaconErrorToJsonRpcError(
+      implemented ? BeaconErrorType.NOT_GRANTED_ERROR : BeaconErrorType.UNKNOWN_ERROR
+    )
+    await signClient.respond({
+      topic,
+      response: {
+        id: wcRequestId,
+        jsonrpc: '2.0',
+        error: implemented
+          ? { code: WC_UNAUTHORIZED_METHOD, message: `Unauthorized method: ${method}`, data }
+          : { code: JSON_RPC_METHOD_NOT_FOUND, message: `Unsupported method: ${method}`, data }
+      }
+    })
+  }
+
+  /**
+   * Whether answering the pending proposal `id` with these scopes rejects the proposal, because
+   * the scopes do not cover a method the dApp requires. WalletClient asks before it stores the
+   * permission, so a rejected proposal does not replace an existing one.
+   */
+  public willRejectProposal(id: string, scopes: readonly PermissionScope[]): boolean {
+    const pending = this.pendingByBeaconId.get(id)
+
+    return (
+      pending?.kind === 'proposal' &&
+      pending.approval.kind === 'pending' &&
+      ungrantedMethods(pending, new Set(getGrantedMethods(scopes))).length > 0
+    )
   }
 
   private async respondToProposal(
@@ -784,14 +1022,25 @@ export class WalletWalletConnectTransport extends Transport<
     }
 
     const permResponse = deserialized as unknown as PermissionResponse
-    const { accounts, methods, events, sessionProperties } = await buildProposalApprovalPayload(
-      pending,
-      permResponse
-    )
+    const approvalPayload = await buildProposalApprovalPayload(pending, permResponse)
 
     if (!isCurrent()) {
       return
     }
+    if (approvalPayload.kind === 'reject') {
+      await signClient.reject({
+        id: pending.proposalId,
+        reason: approvalPayload.reason
+      })
+      for (const [id, entry] of this.pendingByBeaconId) {
+        if (entry === pending) {
+          this.pendingByBeaconId.delete(id)
+        }
+      }
+      throw new WalletConnectProposalRejectedError(approvalPayload.reason.message)
+    }
+
+    const { accounts, methods, events, sessionProperties } = approvalPayload
     const { topic, acknowledged } = await signClient.approve({
       id: pending.proposalId,
       namespaces: {
@@ -977,7 +1226,7 @@ export class WalletWalletConnectTransport extends Transport<
       topic,
       peerPublicKey,
       senderId,
-      hasBeaconSdkVersion: Boolean(session?.sessionProperties?.beacon_sdk_version),
+      hasBeaconSdkVersion: includesPublicKeys(session),
       methods: tezosNamespace?.methods ?? DEFAULT_METHODS,
       events: tezosNamespace?.events ?? DEFAULT_EVENTS
     }

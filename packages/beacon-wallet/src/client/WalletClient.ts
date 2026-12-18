@@ -73,6 +73,7 @@ import {
 } from '../interceptors/buildResponseInput'
 import { WalletP2PTransport } from '../transports/WalletP2PTransport'
 import { WalletWalletConnectTransport } from '../transports/WalletWalletConnectTransport'
+import { WalletConnectProposalRejectedError } from '../transports/WalletConnectProposalRejectedError'
 import { IncomingRequestInterceptor } from '../interceptors/IncomingRequestInterceptor'
 import { OutgoingResponseInterceptor } from '../interceptors/OutgoingResponseInterceptor'
 
@@ -761,12 +762,26 @@ export class WalletClient extends Client {
     await OutgoingResponseInterceptor.intercept({
       senderId: await getSenderId(await this.beaconId),
       request: matchedRequest[0],
+      skipPermissionPersistence:
+        matchedRequest[1]?.origin === Origin.WALLETCONNECT &&
+        'type' in message &&
+        message.type === BeaconMessageType.PermissionResponse &&
+        'scopes' in message &&
+        this.getWalletConnectTransport()?.willRejectProposal(message.id, message.scopes),
       message,
       ownAppMetadata: await this.getOwnAppMetadata(),
       permissionManager: this.permissionManager,
       appMetadataManager: this.appMetadataManager,
       interceptorCallback: async (response: WalletResponseOutputMessage): Promise<void> => {
-        await this.respondToMessage(response, matchedRequest[1])
+        try {
+          await this.respondToMessage(response, matchedRequest[1])
+        } catch (error) {
+          // A failed relay call is retryable. Only a delivered rejection is terminal.
+          if (error instanceof WalletConnectProposalRejectedError) {
+            this.dismissPendingRequest(message.id)
+          }
+          throw error
+        }
       }
     })
 
@@ -1590,36 +1605,6 @@ export class WalletClient extends Client {
       throw new Error(`Unknown peer senderId: "${peerSenderId}"`)
     }
 
-    const appMetadata = await this.appMetadataManager.getAppMetadata(peerSenderId)
-    if (appMetadata) {
-      const permissions = await this.permissionManager.getPermissions()
-      const existingForSender = permissions.filter(
-        (p) => p.senderId === peerSenderId || p.appMetadata.senderId === peerSenderId
-      )
-      if (existingForSender.length > 0) {
-        await this.permissionManager.removePermissions(
-          existingForSender.map((p) => p.accountIdentifier)
-        )
-      }
-
-      const permission: PermissionInfo = {
-        accountIdentifier: await getAccountIdentifier(address, account.network),
-        senderId: peerSenderId,
-        appMetadata,
-        website: '',
-        address,
-        ...(account.publicKey ? { publicKey: account.publicKey } : {}),
-        network: account.network,
-        scopes: account.scopes,
-        connectedAt: Date.now(),
-        walletType,
-        ...(account.threshold ? { threshold: account.threshold } : {}),
-        ...(account.verificationType ? { verificationType: account.verificationType } : {})
-      }
-      await this.permissionManager.addPermission(permission)
-      await this.emitPermissionsUpdated()
-    }
-
     const requestMessage: ChangeAccountRequest = {
       id: await generateGUID(),
       version: '2',
@@ -1637,7 +1622,53 @@ export class WalletClient extends Client {
 
     const serialized = await new Serializer().serialize(requestMessage)
     const transport = await this.getTransportForPeer(peer)
-    await transport.send(serialized, peer)
+    // WalletConnect turns the request into a session update. Send it first, so a failed update
+    // leaves the stored permission unchanged. P2P and PostMessage keep storing first.
+    if (transport.type === TransportType.WALLETCONNECT) {
+      await transport.send(serialized, peer)
+      await this.replacePeerPermission(peerSenderId, address, walletType, account)
+    } else {
+      await this.replacePeerPermission(peerSenderId, address, walletType, account)
+      await transport.send(serialized, peer)
+    }
+  }
+
+  private async replacePeerPermission(
+    peerSenderId: string,
+    address: string,
+    walletType: NonNullable<ChangeAccountInput['walletType']>,
+    account: ChangeAccountInput
+  ): Promise<void> {
+    const appMetadata = await this.appMetadataManager.getAppMetadata(peerSenderId)
+    if (!appMetadata) {
+      return
+    }
+    const permissions = await this.permissionManager.getPermissions()
+    const existingForSender = permissions.filter(
+      (p) => p.senderId === peerSenderId || p.appMetadata.senderId === peerSenderId
+    )
+    if (existingForSender.length > 0) {
+      await this.permissionManager.removePermissions(
+        existingForSender.map((p) => p.accountIdentifier)
+      )
+    }
+
+    const permission: PermissionInfo = {
+      accountIdentifier: await getAccountIdentifier(address, account.network),
+      senderId: peerSenderId,
+      appMetadata,
+      website: '',
+      address,
+      ...(account.publicKey ? { publicKey: account.publicKey } : {}),
+      network: account.network,
+      scopes: account.scopes,
+      connectedAt: Date.now(),
+      walletType,
+      ...(account.threshold ? { threshold: account.threshold } : {}),
+      ...(account.verificationType ? { verificationType: account.verificationType } : {})
+    }
+    await this.permissionManager.addPermission(permission)
+    await this.emitPermissionsUpdated()
   }
 
   public subscribeToPeers(listener: (event: WalletPeerEvent) => void): () => void {

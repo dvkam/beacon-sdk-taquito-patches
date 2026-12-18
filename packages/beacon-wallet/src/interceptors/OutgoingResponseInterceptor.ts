@@ -31,6 +31,7 @@ interface OutgoingResponseInterceptorOptions {
   message: WalletResponseInputMessage
   ownAppMetadata: AppMetadata
   permissionManager: PermissionManager
+  skipPermissionPersistence?: boolean
   appMetadataManager: AppMetadataManager
   interceptorCallback: (message: WalletResponseOutputMessage) => unknown
 }
@@ -217,7 +218,9 @@ export class OutgoingResponseInterceptor {
       connectedAt: new Date().getTime()
     }
 
-    await permissionManager.addPermission(permission)
+    if (!config.skipPermissionPersistence) {
+      await permissionManager.addPermission(permission)
+    }
 
     return response
   }
