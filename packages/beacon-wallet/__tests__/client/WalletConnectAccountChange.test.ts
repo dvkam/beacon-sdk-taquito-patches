@@ -79,7 +79,8 @@ const walletWire = {
   }),
   disconnect: vi.fn(async () => {}),
   core: {
-    relayer: { transportOpen: vi.fn(async () => {}), transportClose: vi.fn(async () => {}) }
+    relayer: { transportOpen: vi.fn(async () => {}), transportClose: vi.fn(async () => {}) },
+    crypto: { keychain: { has: () => true } }
   }
 }
 

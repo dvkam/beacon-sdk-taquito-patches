@@ -87,7 +87,8 @@ const createMockSignClient = () => {
       relayer: {
         transportOpen: vi.fn().mockResolvedValue(undefined),
         transportClose: vi.fn().mockResolvedValue(undefined)
-      }
+      },
+      crypto: { keychain: { has: vi.fn((_tag: string) => true) } }
     },
     session: {
       getAll: vi.fn(() => [...sessions.values()]),
@@ -1578,11 +1579,13 @@ describe('WalletWalletConnectTransport', () => {
     }
     const newAddress = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'
 
-    const connectRequiringDApp = async ({ expired = false } = {}) => {
+    const connectRequiringDApp = async ({ expired = false, keyless = false } = {}) => {
       const transport = await createTransport()
       await transport.connect()
       const peerPublicKey = hexPk('f')
       const now = Math.floor(Date.now() / 1000)
+      const { keychain } = currentSignClient.core.crypto
+      keychain.has.mockImplementation((tag) => !keyless || tag !== 'topic-required')
       currentSignClient.seedSession('topic-required', {
         topic: 'topic-required',
         expiry: expired ? now - 1 : now + 604800,
@@ -1608,6 +1611,15 @@ describe('WalletWalletConnectTransport', () => {
         if (isExpired(session.expiry)) {
           currentSignClient.removeSession(topic)
           throw new Error(getInternalError('EXPIRED', `session topic: ${topic}`).message)
+        }
+        if (!keychain.has(topic)) {
+          currentSignClient.removeSession(topic)
+          throw new Error(
+            getInternalError(
+              'MISSING_OR_INVALID',
+              `session topic does not exist in keychain: ${topic}`
+            ).message
+          )
         }
         const error =
           isValidNamespaces(namespaces, 'update()') ??
@@ -1694,31 +1706,38 @@ describe('WalletWalletConnectTransport', () => {
       }
     )
 
-    it.each([
+    describe.each([
+      ['an expired session', { expired: true }, 'Expired. session topic: topic-required'],
       [
-        'the same network',
-        NetworkType.MAINNET,
-        [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
-      ],
-      [
-        'another network',
-        NetworkType.GHOSTNET,
-        [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
-      ],
-      ['fewer methods than required', NetworkType.MAINNET, [PermissionScope.OPERATION_REQUEST]]
-    ])(
-      'leaves an expired session to update() for a change to %s',
-      async (_case, network, scopes) => {
-        const { transport, changeAccount } = await connectRequiringDApp({ expired: true })
+        'a session without a keychain key',
+        { keyless: true },
+        'Missing or invalid. session topic does not exist in keychain: topic-required'
+      ]
+    ])('%s', (_state, session, updateError) => {
+      it.each([
+        [
+          'the same network',
+          NetworkType.MAINNET,
+          [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+        ],
+        [
+          'another network',
+          NetworkType.GHOSTNET,
+          [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+        ],
+        ['fewer methods than required', NetworkType.MAINNET, [PermissionScope.OPERATION_REQUEST]]
+      ])(
+        'is left to update(), which deletes it, for a change to %s',
+        async (_case, network, scopes) => {
+          const { transport, changeAccount } = await connectRequiringDApp(session)
 
-        await expect(changeAccount(network, scopes)).rejects.toThrow(
-          'Expired. session topic: topic-required'
-        )
+          await expect(changeAccount(network, scopes)).rejects.toThrow(updateError)
 
-        expect(currentSignClient.update).toHaveBeenCalledTimes(1)
-        expect(currentSignClient.session.get('topic-required')).toBeUndefined()
-        await transport.doClientCleanup()
-      }
-    )
+          expect(currentSignClient.update).toHaveBeenCalledTimes(1)
+          expect(currentSignClient.session.get('topic-required')).toBeUndefined()
+          await transport.doClientCleanup()
+        }
+      )
+    })
   })
 })

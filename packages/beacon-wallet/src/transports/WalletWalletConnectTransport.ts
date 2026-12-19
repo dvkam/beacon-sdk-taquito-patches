@@ -756,11 +756,8 @@ export class WalletWalletConnectTransport extends Transport<
       }
     }
     // update() rejects namespaces that drop a chain or method the dApp required when it paired.
-    // A missing or expired session still goes to update(), which reports it and cleans up.
-    const nonConforming = getNonConformingUpdateReason(
-      signClient.session.getAll().find((session) => session.topic === topic),
-      namespaces
-    )
+    // A missing, expired or keyless session still goes to update(), which reports it and cleans up.
+    const nonConforming = getNonConformingUpdateReason(signClient, topic, namespaces)
     if (nonConforming) {
       throw new WalletConnectPairingRequiredError(topic, nonConforming)
     }
