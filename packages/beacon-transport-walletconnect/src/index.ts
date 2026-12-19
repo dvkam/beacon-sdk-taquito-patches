@@ -11,6 +11,15 @@ export {
   type BeaconJsonRpcErrorData,
   type ParsedBeaconJsonRpcError
 } from './error-wire-mapping'
+export {
+  BEACON_REQUEST_ACK_PROPERTY,
+  BEACON_REQUEST_ACK_ACCEPTED_PROPERTY,
+  BEACON_REQUEST_ACK_VERSION,
+  offersCorrelatedAcknowledgements,
+  supportsCorrelatedAcknowledgements,
+  parseCorrelatedAcknowledgement,
+  type CorrelatedRequestAcknowledgement
+} from './request-ack'
 
 export const initWalletConnectSignClient = (options: SignClientTypes.Options) =>
   SignClient.init(options)
