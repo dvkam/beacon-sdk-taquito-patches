@@ -7,8 +7,8 @@ describe('Matrix long poll', () => {
     localStorage.clear()
   })
 
-  // The relays sit behind Cloudflare, which ends a proxied request after 100 seconds.
-  it('asks the relay to hold an idle /sync for 90 seconds', async () => {
+  // Below the 60 seconds after which some NATs forget an idle TCP connection.
+  it('asks the relay to hold an idle /sync for 55 seconds', async () => {
     const syncs: URL[] = []
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input))
@@ -37,7 +37,7 @@ describe('Matrix long poll', () => {
     await client.stop()
 
     expect(syncs[0]?.searchParams.has('timeout')).toBe(false)
-    expect(syncs[1]?.searchParams.get('timeout')).toBe('90000')
+    expect(syncs[1]?.searchParams.get('timeout')).toBe('55000')
   })
 
   describe('access token refused on a send while a /sync is held', () => {
@@ -91,7 +91,7 @@ describe('Matrix long poll', () => {
         storage: new LocalStorage()
       })
       await client.start({ id: 'user', password: 'password', deviceId: 'device' })
-      // The second /sync is now held by the relay for 90 seconds.
+      // The second /sync is now held by the relay for 55 seconds.
       await vi.advanceTimersByTimeAsync(1_000)
 
       return client

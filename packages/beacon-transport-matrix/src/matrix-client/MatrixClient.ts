@@ -31,9 +31,10 @@ const RETRY_INTERVAL = 5000
 const MAX_RENEWAL_BACKOFF_MS = 300_000
 // Upper bound for a wait the server asks for. Synapse asks for about 321 s after repeated logins.
 const MAX_RETRY_AFTER_MS = 3_600_000
-// How long the relay may hold an idle /sync. The relays sit behind Cloudflare, which ends a
-// proxied request after 100 seconds; the client-side timeout adds a 10 second grace.
-const LONG_POLL_TIMEOUT_MS = 90_000
+// How long the relay may hold an idle /sync. Some NATs forget a TCP connection after 60 idle
+// seconds and drop the reply to a longer poll without a reset, so the client would only notice
+// at its own timeout, which adds a 10 second grace.
+const LONG_POLL_TIMEOUT_MS = 55_000
 const MIN_WAKE_SYNC_AGE_MS = 1000
 
 const getMatrixErrorCode = (error: unknown): string | undefined => {
