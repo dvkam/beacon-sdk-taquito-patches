@@ -21,5 +21,8 @@ export {
   type CorrelatedRequestAcknowledgement
 } from './request-ack'
 
+// The check sign-client's update() applies to a session's required namespaces.
+export { isConformingNamespaces } from '@walletconnect/utils'
+
 export const initWalletConnectSignClient = (options: SignClientTypes.Options) =>
   SignClient.init(options)

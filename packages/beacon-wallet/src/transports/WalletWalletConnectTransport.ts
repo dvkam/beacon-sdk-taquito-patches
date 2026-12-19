@@ -3,6 +3,7 @@ import {
   BEACON_REQUEST_ACK_ACCEPTED_PROPERTY,
   BEACON_REQUEST_ACK_VERSION,
   initWalletConnectSignClient,
+  isConformingNamespaces,
   offersCorrelatedAcknowledgements,
   parseCorrelatedAcknowledgement,
   serializeBeaconErrorToJsonRpcError,
@@ -41,6 +42,7 @@ import {
   isPublicKeySC
 } from '@ecadlabs/beacon-utils'
 import type { ProposalTypes, SessionTypes, SignClientTypes } from '@walletconnect/types'
+import { WalletConnectPairingRequiredError } from './WalletConnectPairingRequiredError'
 import { WalletConnectProposalRejectedError } from './WalletConnectProposalRejectedError'
 import { WalletConnectWalletCommunicationClient } from './WalletConnectWalletCommunicationClient'
 
@@ -746,17 +748,24 @@ export class WalletWalletConnectTransport extends Transport<
     }
     const formattedAccounts = formatNamespaceAccounts(accounts, meta.hasBeaconSdkVersion)
     const methods = scopes ? getGrantedMethods(scopes) : meta.methods
-
-    const { acknowledged } = await signClient.update({
-      topic,
-      namespaces: {
-        [TEZOS_NAMESPACE]: {
-          accounts: formattedAccounts,
-          methods,
-          events: meta.events
-        }
+    const namespaces = {
+      [TEZOS_NAMESPACE]: {
+        accounts: formattedAccounts,
+        methods,
+        events: meta.events
       }
-    })
+    }
+    // update() rejects namespaces that drop a chain or method the dApp required when it paired.
+    const nonConforming = isConformingNamespaces(
+      signClient.session.get(topic)?.requiredNamespaces ?? {},
+      namespaces,
+      'update()'
+    )
+    if (nonConforming) {
+      throw new WalletConnectPairingRequiredError(topic, nonConforming.message)
+    }
+
+    const { acknowledged } = await signClient.update({ topic, namespaces })
     await acknowledged()
     if (scopes && generation === this.generation && !this.closedTopics.has(topic)) {
       meta.methods = methods

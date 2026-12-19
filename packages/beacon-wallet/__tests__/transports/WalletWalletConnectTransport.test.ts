@@ -26,8 +26,12 @@ import {
   parseJsonRpcErrorToBeaconError,
   serializeBeaconErrorToJsonRpcError
 } from '@ecadlabs/beacon-transport-walletconnect'
+import { isConformingNamespaces, isValidNamespaces } from '@walletconnect/utils'
 import { WalletWalletConnectTransport } from '../../src/transports/WalletWalletConnectTransport'
-import { WalletWalletConnectTransport as ExportedTransport } from '../../src/index'
+import {
+  WalletConnectPairingRequiredError,
+  WalletWalletConnectTransport as ExportedTransport
+} from '../../src/index'
 
 type EventHandler = (event: unknown) => void | Promise<void>
 const hexPk = (fill: string): string => fill.repeat(64).slice(0, 64)
@@ -1553,5 +1557,123 @@ describe('WalletWalletConnectTransport', () => {
     ).rejects.toThrow(/abstracted account/i)
 
     await transport.doClientCleanup()
+  })
+
+  describe('account changes against the required namespaces', () => {
+    // What the Beacon dApp adapter requires: all three methods on its own network.
+    const requiredNamespaces = {
+      tezos: {
+        chains: ['tezos:mainnet'],
+        methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+        events: []
+      }
+    }
+    const newAddress = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'
+
+    const connectRequiringDApp = async () => {
+      const transport = await createTransport()
+      await transport.connect()
+      const peerPublicKey = hexPk('f')
+      currentSignClient.seedSession('topic-required', {
+        topic: 'topic-required',
+        namespaces: {
+          tezos: {
+            accounts: [`tezos:mainnet:${pkh}`],
+            methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+            events: ['accountsChanged']
+          }
+        },
+        requiredNamespaces,
+        peer: {
+          publicKey: peerPublicKey,
+          metadata: { name: 'Required dApp', url: 'https://dapp.example', icons: [] }
+        }
+      })
+      // The checks sign-client's update() runs before it publishes anything.
+      currentSignClient.update.mockImplementation(async ({ namespaces }) => {
+        const error =
+          isValidNamespaces(namespaces, 'update()') ??
+          isConformingNamespaces(requiredNamespaces, namespaces, 'update()')
+        if (error) {
+          throw new Error(error.message)
+        }
+
+        return { acknowledged: vi.fn().mockResolvedValue(undefined) }
+      })
+      const peer = new ExtendedWalletConnectPairingRequest(
+        'peer-id',
+        'Required dApp',
+        peerPublicKey,
+        '2',
+        await getSenderId(peerPublicKey),
+        ''
+      )
+      const changeAccount = async (network: NetworkType, scopes: PermissionScope[]) =>
+        transport.send(
+          await serializer.serialize({
+            id: 'change-req-required',
+            version: '2',
+            senderId: 'wallet-sender',
+            type: BeaconMessageType.ChangeAccountRequest,
+            walletType: 'implicit',
+            address: newAddress,
+            network: { type: network },
+            scopes
+          }),
+          peer
+        )
+
+      return { transport, changeAccount }
+    }
+
+    it('sends the session update for the same network with every required method', async () => {
+      const { transport, changeAccount } = await connectRequiringDApp()
+
+      await expect(
+        changeAccount(NetworkType.MAINNET, [
+          PermissionScope.OPERATION_REQUEST,
+          PermissionScope.SIGN
+        ])
+      ).resolves.toBeUndefined()
+
+      const expected = {
+        topic: 'topic-required',
+        namespaces: {
+          tezos: {
+            accounts: [`tezos:mainnet:${newAddress}`],
+            methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+            events: ['accountsChanged']
+          }
+        }
+      }
+      expect(currentSignClient.update).toHaveBeenCalledTimes(1)
+      expect(currentSignClient.update).toHaveBeenCalledWith(expected)
+      // Same keys in the same order as before the required-namespace check.
+      expect(JSON.stringify(currentSignClient.update.mock.calls[0][0])).toBe(
+        JSON.stringify(expected)
+      )
+      await transport.doClientCleanup()
+    })
+
+    it.each([
+      [
+        'another network',
+        NetworkType.GHOSTNET,
+        [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+      ],
+      ['fewer methods than required', NetworkType.MAINNET, [PermissionScope.OPERATION_REQUEST]]
+    ])(
+      'rejects a change to %s with WalletConnectPairingRequiredError and sends no update',
+      async (_case, network, scopes) => {
+        const { transport, changeAccount } = await connectRequiringDApp()
+
+        const error = await changeAccount(network, scopes).catch((reason: unknown) => reason)
+
+        expect(error).toBeInstanceOf(WalletConnectPairingRequiredError)
+        expect((error as Error).message).toMatch(/pair again/)
+        expect(currentSignClient.update).not.toHaveBeenCalled()
+        await transport.doClientCleanup()
+      }
+    )
   })
 })
