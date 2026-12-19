@@ -88,6 +88,12 @@ describe('beacon UI action registry', () => {
     const first = getBeaconUiState()
 
     expect(() => {
+      first.alert = { open: true }
+    }).toThrow(TypeError)
+    expect(() => {
+      first.actions = []
+    }).toThrow(TypeError)
+    expect(() => {
       first.alert.open = true
     }).toThrow(TypeError)
     expect(() => {
