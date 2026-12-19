@@ -306,7 +306,7 @@ describe('Matrix /sync client-side fetch timeout and wake/visibility recovery (I
         expectedTimeoutMs: 25_000
       },
       {
-        label: 'pollingTimeout + 10000ms for standard 30000ms long-poll',
+        label: 'pollingTimeout + 10000ms for a 30000ms long-poll',
         pollingTimeout: 30_000,
         expectedTimeoutMs: 40_000
       }
