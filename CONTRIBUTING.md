@@ -7,3 +7,7 @@
   source release or commit in the commit message and pull request.
 - When an `eslint-disable` stays for compatibility, give the reason after `--`.
 - Type test spies with the real asynchronous method signature.
+- `examples/wallet-wc.html` and the WalletConnect end-to-end tests need a Reown
+  project ID. Set `BEACON_WC_PROJECT_ID` in your environment, or pass
+  `?projectId=<id>` in the page URL; `scripts/static-server.js` serves the
+  variable to the page at `/env.js`.
