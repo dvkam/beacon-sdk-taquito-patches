@@ -26,7 +26,12 @@ import {
   parseJsonRpcErrorToBeaconError,
   serializeBeaconErrorToJsonRpcError
 } from '@ecadlabs/beacon-transport-walletconnect'
-import { isConformingNamespaces, isValidNamespaces } from '@walletconnect/utils'
+import {
+  getInternalError,
+  isConformingNamespaces,
+  isExpired,
+  isValidNamespaces
+} from '@walletconnect/utils'
 import { WalletWalletConnectTransport } from '../../src/transports/WalletWalletConnectTransport'
 import {
   WalletConnectPairingRequiredError,
@@ -95,6 +100,9 @@ const createMockSignClient = () => {
     },
     seedSession: (topic: string, session: Record<string, unknown>) => {
       sessions.set(topic, session)
+    },
+    removeSession: (topic: string) => {
+      sessions.delete(topic)
     }
   }
 
@@ -1570,12 +1578,14 @@ describe('WalletWalletConnectTransport', () => {
     }
     const newAddress = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'
 
-    const connectRequiringDApp = async () => {
+    const connectRequiringDApp = async ({ expired = false } = {}) => {
       const transport = await createTransport()
       await transport.connect()
       const peerPublicKey = hexPk('f')
+      const now = Math.floor(Date.now() / 1000)
       currentSignClient.seedSession('topic-required', {
         topic: 'topic-required',
+        expiry: expired ? now - 1 : now + 604800,
         namespaces: {
           tezos: {
             accounts: [`tezos:mainnet:${pkh}`],
@@ -1589,8 +1599,16 @@ describe('WalletWalletConnectTransport', () => {
           metadata: { name: 'Required dApp', url: 'https://dapp.example', icons: [] }
         }
       })
-      // The checks sign-client's update() runs before it publishes anything.
-      currentSignClient.update.mockImplementation(async ({ namespaces }) => {
+      // The checks sign-client's update() runs before it publishes anything, in its order.
+      currentSignClient.update.mockImplementation(async ({ topic, namespaces }) => {
+        const session = currentSignClient.session.get(topic) as { expiry: number } | undefined
+        if (!session) {
+          throw new Error(getInternalError('NO_MATCHING_KEY', `session topic: ${topic}`).message)
+        }
+        if (isExpired(session.expiry)) {
+          currentSignClient.removeSession(topic)
+          throw new Error(getInternalError('EXPIRED', `session topic: ${topic}`).message)
+        }
         const error =
           isValidNamespaces(namespaces, 'update()') ??
           isConformingNamespaces(requiredNamespaces, namespaces, 'update()')
@@ -1672,6 +1690,33 @@ describe('WalletWalletConnectTransport', () => {
         expect(error).toBeInstanceOf(WalletConnectPairingRequiredError)
         expect((error as Error).message).toMatch(/pair again/)
         expect(currentSignClient.update).not.toHaveBeenCalled()
+        await transport.doClientCleanup()
+      }
+    )
+
+    it.each([
+      [
+        'the same network',
+        NetworkType.MAINNET,
+        [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+      ],
+      [
+        'another network',
+        NetworkType.GHOSTNET,
+        [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+      ],
+      ['fewer methods than required', NetworkType.MAINNET, [PermissionScope.OPERATION_REQUEST]]
+    ])(
+      'leaves an expired session to update() for a change to %s',
+      async (_case, network, scopes) => {
+        const { transport, changeAccount } = await connectRequiringDApp({ expired: true })
+
+        await expect(changeAccount(network, scopes)).rejects.toThrow(
+          'Expired. session topic: topic-required'
+        )
+
+        expect(currentSignClient.update).toHaveBeenCalledTimes(1)
+        expect(currentSignClient.session.get('topic-required')).toBeUndefined()
         await transport.doClientCleanup()
       }
     )

@@ -2,8 +2,8 @@ import { Logger, PeerManager, Serializer, Transport, getSenderId } from '@ecadla
 import {
   BEACON_REQUEST_ACK_ACCEPTED_PROPERTY,
   BEACON_REQUEST_ACK_VERSION,
+  getNonConformingUpdateReason,
   initWalletConnectSignClient,
-  isConformingNamespaces,
   offersCorrelatedAcknowledgements,
   parseCorrelatedAcknowledgement,
   serializeBeaconErrorToJsonRpcError,
@@ -756,13 +756,13 @@ export class WalletWalletConnectTransport extends Transport<
       }
     }
     // update() rejects namespaces that drop a chain or method the dApp required when it paired.
-    const nonConforming = isConformingNamespaces(
-      signClient.session.get(topic)?.requiredNamespaces ?? {},
-      namespaces,
-      'update()'
+    // A missing or expired session still goes to update(), which reports it and cleans up.
+    const nonConforming = getNonConformingUpdateReason(
+      signClient.session.getAll().find((session) => session.topic === topic),
+      namespaces
     )
     if (nonConforming) {
-      throw new WalletConnectPairingRequiredError(topic, nonConforming.message)
+      throw new WalletConnectPairingRequiredError(topic, nonConforming)
     }
 
     const { acknowledged } = await signClient.update({ topic, namespaces })
