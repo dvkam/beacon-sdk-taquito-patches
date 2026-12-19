@@ -93,7 +93,7 @@ it('uses the current legacy or structured custom sink exactly once', () => {
   report(diagnostic)
   expect(structured).toHaveBeenCalledExactlyOnceWith(diagnostic)
   expect(structured.mock.contexts[0]).toBe(second)
-  expect(structured.mock.calls[0][0].args[0]).toBe(failure)
+  expect(structured.mock.calls[0]?.[0].args[0]).toBe(failure)
   expect(second.error).not.toHaveBeenCalled()
   expect(first.error).toHaveBeenCalledTimes(1)
   expect(console.error).not.toHaveBeenCalled()
@@ -166,4 +166,25 @@ it('observes rejected asynchronous diagnostic sinks and preserves the original f
     reportDiagnostic(diagnostic)
     await vi.waitFor(() => expect(console.error).toHaveBeenCalledExactlyOnceWith(failure))
   }
+})
+
+it('shares the active logger and debug flag with a second copy of the module', async () => {
+  // A page can load the CJS and ESM builds side by side; each gets its own module state.
+  vi.resetModules()
+  const copy = await import('../src')
+  expect(copy.setLogger).not.toBe(setLogger)
+
+  const sink = makeSink()
+  setLogger(sink)
+  setDebugEnabled(true)
+  new copy.Logger('Copy').log('method', 'from the copy')
+  expect(sink.log).toHaveBeenCalledExactlyOnceWith('Copy', 'method', ['from the copy'])
+  expect(copy.getDebugEnabled()).toBe(true)
+
+  const copySink = makeSink()
+  copy.setLogger(copySink)
+  copy.setDebugEnabled(false)
+  new Logger('Original').warn('method', 'from the original')
+  expect(copySink.warn).toHaveBeenCalledExactlyOnceWith('Original', 'method', ['from the original'])
+  expect(getDebugEnabled()).toBe(false)
 })

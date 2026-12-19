@@ -40,10 +40,21 @@ export class PermissionManager {
     )
   }
 
+  /**
+   * Removes every permission for these account identifiers, for all dApps. Use
+   * {@link removePermissionsWhere} to remove only one dApp's permissions.
+   */
   public async removePermissions(accountIdentifiers: string[]): Promise<void> {
     return this.storageManager.remove((permission: PermissionInfo) =>
       accountIdentifiers.includes(permission.accountIdentifier)
     )
+  }
+
+  /** Removes the permissions the predicate selects, in one storage write. */
+  public async removePermissionsWhere(
+    predicate: (permission: PermissionInfo) => boolean
+  ): Promise<void> {
+    return this.storageManager.remove(predicate)
   }
 
   public async removeAllPermissions(): Promise<void> {

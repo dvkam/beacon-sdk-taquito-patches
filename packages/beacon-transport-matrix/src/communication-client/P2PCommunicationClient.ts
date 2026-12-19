@@ -48,6 +48,14 @@ import { MatrixRoom } from '../matrix-client/models/MatrixRoom'
 const logger = new Logger('P2PCommunicationClient')
 
 const RESPONSE_WAIT_TIME_MS: number = 60_000 // total wait time for all the probes
+// Within one region any responsive relay can host the session, so discovery asks a few first
+// and widens only when they fail or are slow. With relays in several regions every relay is
+// asked at once, so the region that answers first, usually the nearest, is selected.
+const FIRST_PROBE_COUNT = 2
+const PROBE_WIDEN_DELAY_MS = 1_000
+
+const IDENTITY_RETIRED_MESSAGE =
+  'The Matrix account was deactivated and a new SDK identity was stored. Reload the page to connect with it; peers must pair again.'
 
 export const REGIONS_AND_SERVERS: NodeDistributions = {
   [Regions.EUROPE_WEST]: [
@@ -283,19 +291,34 @@ export class P2PCommunicationClient extends CommunicationClient {
         servers.map((server) => ({ server, region: region as Regions }))
       )
       .sort(() => Math.random() - 0.5)
+    const regionCount = new Set(probes.map(({ region }) => region)).size
+    const firstProbeCount = regionCount > 1 ? probes.length : FIRST_PROBE_COUNT
 
-    // Probes start together. Late replies still contribute their known servers to this session.
+    // The first probes start together; the rest follow if those fail or stay silent.
+    // Late replies still contribute their known servers to this session.
     const firstReply = new ExposedPromise<Probe & { timestamp: number }>()
-    const allDone = Promise.all(
-      probes.map(async ({ server, region }) => {
-        try {
-          const { timestamp } = await this.getBeaconInfo(server)
-          firstReply.resolve({ server, region, timestamp })
-        } catch (error) {
-          logger.warn(`probe for ${server} failed:`, error)
-        }
-      })
-    ).then(() => undefined)
+    let answered = false
+    const probe = async ({ server, region }: Probe): Promise<void> => {
+      try {
+        const { timestamp } = await this.getBeaconInfo(server)
+        answered = true
+        firstReply.resolve({ server, region, timestamp })
+      } catch (error) {
+        logger.warn(`probe for ${server} failed:`, error)
+      }
+    }
+    let widen = (): void => undefined
+    const widened = new Promise<void>((resolve) => {
+      widen = resolve
+    })
+    const widenTimer = setTimeout(widen, PROBE_WIDEN_DELAY_MS)
+    const firstProbes = Promise.all(probes.slice(0, firstProbeCount).map(probe)).then(widen)
+    const otherProbes = widened.then(() =>
+      answered || session !== this.session || this.relayAbort.signal.aborted
+        ? undefined
+        : Promise.all(probes.slice(firstProbeCount).map(probe))
+    )
+    const allDone = Promise.all([firstProbes, otherProbes]).then(() => undefined)
 
     const signal = this.relayAbort.signal
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -319,6 +342,7 @@ export class P2PCommunicationClient extends CommunicationClient {
       return { server: best.server, timestamp: best.timestamp }
     } finally {
       clearTimeout(timer)
+      clearTimeout(widenTimer)
       signal.removeEventListener('abort', cancel)
     }
   }
@@ -573,7 +597,8 @@ export class P2PCommunicationClient extends CommunicationClient {
     inviter: string,
     peers: { publicKey: string; relayServer: string }[]
   ): Promise<boolean> {
-    const [inviterHash, ...inviterRelayParts] = inviter.split(':')
+    // split() returns at least one part; the default only satisfies the type.
+    const [inviterHash = '', ...inviterRelayParts] = inviter.split(':')
     const inviterRelay = inviterRelayParts.join(':')
     if (!inviterHash.startsWith('@') || !inviterRelay) {
       return false
@@ -771,7 +796,27 @@ export class P2PCommunicationClient extends CommunicationClient {
     }
   }
 
+  private deactivationListener?: () => void | Promise<void>
+
+  // Set when the Matrix account was deactivated mid-session. The stored seed has been
+  // replaced, but the dApp or wallet client still holds the old key pair until a reload.
+  private identityRetired = false
+
+  /**
+   * Set the listener that runs after the Matrix account was deactivated during a session.
+   * By then the Matrix client is stopped and a new SDK seed is stored for the next page load
+   * (unless storing it failed). The running client keeps its key pair, and `start()` rejects
+   * until the page is reloaded. Peers paired with the old key cannot reach the new identity,
+   * so they must pair again. One listener per client: a later call replaces the earlier one.
+   */
+  public onAccountDeactivated(listener: () => void | Promise<void>): void {
+    this.deactivationListener = listener
+  }
+
   public start(): Promise<void> {
+    if (this.identityRetired) {
+      return Promise.reject(new Error(IDENTITY_RETIRED_MESSAGE))
+    }
     if (this.stopping) {
       return this.stopping.then(
         () => this.start(),
@@ -852,6 +897,35 @@ export class P2PCommunicationClient extends CommunicationClient {
         })
       }
     })
+    client.onAccountDeactivated?.(async () => {
+      // A login that fails during startup is handled by handleStartupFailure.
+      if (
+        !this.isCurrentSession(owner) ||
+        this.matrixClient !== client ||
+        this.startingClient === client
+      ) {
+        return
+      }
+      logger.error('start', 'Matrix account deactivated mid-session')
+      this.identityRetired = true
+      this.disposeSubscriptions(client)
+      await this.stopMatrixClient(client).catch((stopError) => logger.error(stopError))
+      if (this.matrixClient === client) {
+        this.matrixClient = undefined
+      }
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      // Swapping only this client's key pair would leave the dApp or wallet client, which
+      // signs and addresses messages, on the old identity. The new seed applies on reload.
+      await this.generateNewKeyPair(session, false).catch((rotationError) =>
+        logger.error('start', 'Could not store a new SDK seed', rotationError)
+      )
+      if (!this.isCurrentSession(owner)) {
+        return
+      }
+      await this.deactivationListener?.()
+    })
 
     const replay = this.initialReplay
     this.initialListener = async (
@@ -894,7 +968,8 @@ export class P2PCommunicationClient extends CommunicationClient {
         ({ target }) => target === ownId
       )
       const uniqueInviters = Array.from(new Set(targetInvitations.map(({ sender }) => sender)))
-      if (uniqueInviters.length !== 1) {
+      const [inviter] = uniqueInviters
+      if (inviter === undefined || uniqueInviters.length !== 1) {
         return
       }
       const isAuthorized = async (): Promise<boolean> => {
@@ -908,7 +983,7 @@ export class P2PCommunicationClient extends CommunicationClient {
         const dappPeers = await this.storage.get(StorageKey.TRANSPORT_P2P_PEERS_DAPP)
         const walletPeers = await this.storage.get(StorageKey.TRANSPORT_P2P_PEERS_WALLET)
 
-        return this.isAuthorizedPeerInviter(uniqueInviters[0], [
+        return this.isAuthorizedPeerInviter(inviter, [
           ...(Array.isArray(dappPeers) ? dappPeers : []),
           ...(Array.isArray(walletPeers) ? walletPeers : [])
         ])
@@ -1415,8 +1490,8 @@ export class P2PCommunicationClient extends CommunicationClient {
   public async updatePeerRoom(sender: string, roomId: string): Promise<void> {
     const session = this.captureSession()
     logger.log('updatePeerRoom', sender, roomId)
-    const split = sender.split(':')
-    if (split.length < 2 || !split[0].startsWith('@')) {
+    const [senderHash = '', ...relayParts] = sender.split(':')
+    if (relayParts.length === 0 || !senderHash.startsWith('@')) {
       return Promise.reject(new Error('Invalid sender'))
     }
 
@@ -1622,12 +1697,11 @@ export class P2PCommunicationClient extends CommunicationClient {
   public async updateRelayServer(sender: string): Promise<void> {
     const session = this.captureSession()
     logger.log('updateRelayServer', sender)
-    const split = sender.split(':')
-    if (split.length < 2 || !split[0].startsWith('@')) {
+    const [senderHash = '', ...relayParts] = sender.split(':')
+    if (relayParts.length === 0 || !senderHash.startsWith('@')) {
       return Promise.reject(new Error('Invalid sender'))
     }
-    const senderHash = split.shift()
-    const relayServer = split.join(':')
+    const relayServer = relayParts.join(':')
 
     return this.writeSessionState(session, async () => {
       const dappManager = new PeerManager(this.storage, StorageKey.TRANSPORT_P2P_PEERS_DAPP)
@@ -1683,7 +1757,11 @@ export class P2PCommunicationClient extends CommunicationClient {
     )
   }
 
-  private async generateNewKeyPair(session: symbol): Promise<void> {
+  /**
+   * Store a new SDK seed. With `adopt`, this client also switches to the new key pair at once;
+   * without it, the new identity applies when the page is next loaded.
+   */
+  private async generateNewKeyPair(session: symbol, adopt = true): Promise<void> {
     const newSeed = await generateGUID()
     if (session !== this.session) {
       return
@@ -1693,7 +1771,7 @@ export class P2PCommunicationClient extends CommunicationClient {
     console.warn('[BEACON] The Matrix user was deactivated. Rotating the SDK identity.')
 
     await this.storage.set(StorageKey.BEACON_SDK_SECRET_SEED, newSeed)
-    if (session !== this.session) {
+    if (session !== this.session || !adopt) {
       return
     }
     const keyPair = await getKeypairFromSeed(newSeed)
@@ -1729,12 +1807,12 @@ export class P2PCommunicationClient extends CommunicationClient {
     this.assertSession(session)
     const joinedRooms = await client.joinedRooms
     this.assertSession(session)
-    const relevantRooms = joinedRooms
+    const [relevantRoom] = joinedRooms
       .filter((room) => !this.ignoredRooms.includes(room.id))
       .filter((room) => room.members.includes(recipient))
 
     // An ignored room indicates that the stored sync state is no longer reusable.
-    if (relevantRooms.length === 0 || this.ignoredRooms.length > 0) {
+    if (relevantRoom === undefined || this.ignoredRooms.length > 0) {
       const roomId = await client.createTrustedPrivateRoom(recipient)
       this.assertSession(session)
       const room = await client.getRoomById(roomId)
@@ -1745,6 +1823,6 @@ export class P2PCommunicationClient extends CommunicationClient {
       return room
     }
 
-    return relevantRooms[0]
+    return relevantRoom
   }
 }

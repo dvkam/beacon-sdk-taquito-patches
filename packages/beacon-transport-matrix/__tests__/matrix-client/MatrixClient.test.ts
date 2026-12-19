@@ -175,7 +175,7 @@ describe('MatrixClient', () => {
       expect(login).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(0)
       expect(login).toHaveBeenCalledTimes(4)
-      await vi.advanceTimersByTimeAsync(4999)
+      await vi.advanceTimersByTimeAsync(19999)
       expect(login).toHaveBeenCalledTimes(4)
       await vi.advanceTimersByTimeAsync(1)
       expect(login).toHaveBeenCalledTimes(5)
@@ -266,6 +266,238 @@ describe('MatrixClient', () => {
       // Advancing by 1ms (reaching 5000ms total) triggers the 4th retry
       await vi.advanceTimersByTimeAsync(1)
       expect(sync).toHaveBeenCalledTimes(5)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('resumes immediately when focus interrupts a renewed sync', async () => {
+      const { client, login, sync } = setup()
+      const health = vi.fn()
+      client.onHealthTransition(health)
+      await client.start(user)
+      sync
+        .mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+        .mockImplementation(
+          (_token, { signal }: { signal: AbortSignal }) =>
+            new Promise((_resolve, reject) =>
+              signal.addEventListener('abort', () => reject(signal.reason))
+            )
+        )
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(sync).toHaveBeenCalledTimes(3)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(10)
+      expect(sync).toHaveBeenCalledTimes(4)
+      expect(health).not.toHaveBeenCalledWith({ health: 'degraded', reason: 'sync_failing' })
+      await client.stop()
+    })
+
+    it('backs off exponentially and emits degraded once when renewal stays M_UNKNOWN_TOKEN', async () => {
+      const { client, login, sync } = setup()
+      const healthEvents: unknown[] = []
+      client.onHealthTransition((event) => {
+        healthEvents.push(event)
+      })
+
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+      expect(sync).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+
+      // Initial poll triggers renewal attempt 1 -> post-renewal sync still returns M_UNKNOWN_TOKEN
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      // Must emit degraded once and MUST NOT emit token_renewed
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      // First renewal failure backs off 5000ms (no immediate retries at 0ms or 4999ms)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      // At 5000ms -> renewal attempt 2 -> fails -> backs off 10000ms
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      await vi.advanceTimersByTimeAsync(9999)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      // At 10000ms -> renewal attempt 3 -> fails -> backs off 20000ms
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(4)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('honors server retry_after_ms on M_LIMIT_EXCEEDED during renewal', async () => {
+      const { client, login, sync } = setup()
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: 60_000 })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      // Tab focus / online wake triggers must NOT bypass server-imposed retry_after_ms
+      window.dispatchEvent(new Event('focus'))
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      // Must wait the full 60s server retry_after_ms rather than 5s
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('stops polling and notifies deactivation listener on mid-session M_USER_DEACTIVATED', async () => {
+      const { client, login, sync } = setup()
+      const healthEvents: unknown[] = []
+      const onDeactivated = vi.fn()
+      client.onHealthTransition((event) => {
+        healthEvents.push(event)
+      })
+      client.onAccountDeactivated(onDeactivated)
+
+      await client.start(user)
+      expect(login).toHaveBeenCalledTimes(1)
+
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue({ errcode: 'M_USER_DEACTIVATED', error: 'deactivated' })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(onDeactivated).toHaveBeenCalledTimes(1)
+      expect(healthEvents).toEqual([{ health: 'degraded', reason: 'sync_failing' }])
+
+      // Must NOT retry login ever again after deactivation
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(login).toHaveBeenCalledTimes(2)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('leaves a deactivation during startup to the caller of start', async () => {
+      const { client, login, sync } = setup()
+      const onDeactivated = vi.fn()
+      client.onAccountDeactivated(onDeactivated)
+      sync.mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+      login
+        .mockReset()
+        .mockResolvedValueOnce({ access_token: 'old' })
+        .mockRejectedValue({ errcode: 'M_USER_DEACTIVATED' })
+
+      await expect(client.start(user)).rejects.toEqual({ errcode: 'M_USER_DEACTIVATED' })
+      await vi.advanceTimersByTimeAsync(600_000)
+
+      expect(onDeactivated).not.toHaveBeenCalled()
+      expect(login).toHaveBeenCalledTimes(2)
+      await client.stop()
+    })
+
+    it('ignores focus, online and visibility events while a renewal backoff is pending', async () => {
+      const { client, login, sync } = setup()
+      await client.start(user)
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      // The second failed renewal waits 10 s.
+      for (let i = 0; i < 5; i++) {
+        window.dispatchEvent(new Event('focus'))
+        window.dispatchEvent(new Event('online'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        await vi.advanceTimersByTimeAsync(1000)
+      }
+      expect(login).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(4999)
+      expect(login).toHaveBeenCalledTimes(3)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(4)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it.each([
+      { hint: 321_000, wait: 321_000 },
+      { hint: 7_200_000, wait: 3_600_000 }
+    ])('waits $wait ms when a renewal login asks for $hint ms', async ({ hint, wait }) => {
+      const { client, login, sync } = setup()
+      await client.start(user)
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue({ errcode: 'M_LIMIT_EXCEEDED', retry_after_ms: hint })
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(wait - 1)
+      expect(login).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it.each([
+      ['with an errcode', { status: 429, errcode: 'M_LIMIT_EXCEEDED', retryAfterMs: 60_000 }],
+      ['without an errcode', { status: 429, retryAfterMs: 60_000 }]
+    ])('reads retryAfterMs from a request error %s', async (_label, fields) => {
+      const { client, login, sync } = setup()
+      await client.start(user)
+      sync.mockRejectedValue({ errcode: 'M_UNKNOWN_TOKEN', soft_logout: false })
+      login.mockRejectedValue(
+        Object.assign(new Error('Matrix request failed with status 429'), { body: {}, ...fields })
+      )
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      window.dispatchEvent(new Event('focus'))
+      await vi.advanceTimersByTimeAsync(59_999)
+      expect(login).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(login).toHaveBeenCalledTimes(3)
+
+      await client.stop()
+      await vi.runOnlyPendingTimersAsync()
+    })
+
+    it('reports token_renewed when the sync after a renewal hits a network error', async () => {
+      const { client, login, sync } = setup()
+      const healthEvents: unknown[] = []
+      client.onHealthTransition((event) => {
+        healthEvents.push(event)
+      })
+      await client.start(user)
+      sync
+        .mockRejectedValueOnce({ errcode: 'M_UNKNOWN_TOKEN' })
+        .mockRejectedValueOnce(new Error('sync network failure'))
+
+      await vi.advanceTimersByTimeAsync(0)
+      expect(login).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+
+      // An ordinary sync failure retries at once and keeps the new token.
+      expect(sync.mock.calls.length).toBeGreaterThanOrEqual(4)
+      expect(sync.mock.calls[3]?.[0]).toBe('new')
+      expect(login).toHaveBeenCalledTimes(2)
+      expect(healthEvents).toEqual([{ reason: 'token_renewed' }])
 
       await client.stop()
       await vi.runOnlyPendingTimersAsync()
@@ -479,8 +711,8 @@ describe('MatrixClient', () => {
         }
       })
 
-      expect(conflictingSendersRoom.invitations).toEqual([])
-      expect(nonInviteStateRoom.invitations).toEqual([])
+      expect(conflictingSendersRoom?.invitations).toEqual([])
+      expect(nonInviteStateRoom?.invitations).toEqual([])
     })
   })
 })

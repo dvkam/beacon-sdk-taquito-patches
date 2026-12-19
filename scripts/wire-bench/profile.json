@@ -1,0 +1,104 @@
+{
+  "source": "Calibrated from one live session against beacon-node-1/-4.octez.io on 2026-12-08 (HTTP/1.1 via Cloudflare).",
+  "compression": "br",
+  "brotliQuality": 4,
+  "streamStart": 4137900,
+  "syncTokenFormat": "s{s}_1_0_1_1_1_1_860073_0_48641_2_1_1_1",
+  "knownServers": [
+    "beacon-node-1.octez.io",
+    "beacon-node-2.octez.io",
+    "beacon-node-3.octez.io",
+    "beacon-node-4.octez.io",
+    "beacon-node-5.octez.io",
+    "beacon-node-6.octez.io",
+    "beacon-node-7.octez.io",
+    "beacon-node-8.octez.io"
+  ],
+  "prejoinState": ["m.room.create", "m.room.join_rules"],
+  "powerLevels": {
+    "ban": 50,
+    "events": {
+      "m.call.invite": 50,
+      "m.room.avatar": 50,
+      "m.room.canonical_alias": 50,
+      "m.room.encryption": 100,
+      "m.room.history_visibility": 100,
+      "m.room.name": 50,
+      "m.room.power_levels": 100,
+      "m.room.server_acl": 100,
+      "m.room.tombstone": 100
+    },
+    "events_default": 0,
+    "historical": 100,
+    "invite": 50,
+    "kick": 50,
+    "redact": 50,
+    "state_default": 50,
+    "users_default": 0
+  },
+  "latency": {
+    "rttMs": 35,
+    "slowerHostMs": 0,
+    "serverMs": {
+      "preflight": 0,
+      "info": 10,
+      "login": 170,
+      "sync": 25,
+      "filter": 40,
+      "createRoom": 450,
+      "invite": 100,
+      "join": 300,
+      "send": 70,
+      "error": 5
+    }
+  },
+  "headers": {
+    "matrix": [
+      ["content-type", "application/json"],
+      ["transfer-encoding", "chunked"],
+      ["connection", "keep-alive"],
+      ["access-control-allow-headers", "X-Requested-With, Content-Type, Authorization, Date"],
+      ["access-control-allow-methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS"],
+      ["access-control-allow-origin", "*"],
+      ["access-control-expose-headers", "Synapse-Trace-Id, Server"],
+      ["cache-control", "no-cache, no-store, must-revalidate"],
+      ["server", "cloudflare"],
+      ["cf-cache-status", "DYNAMIC"],
+      [
+        "report-to",
+        "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
+      ],
+      ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
+      ["cf-ray", "{hex:16}-XXX"]
+    ],
+    "info": [
+      ["content-type", "application/json; charset=utf-8"],
+      ["transfer-encoding", "chunked"],
+      ["connection", "keep-alive"],
+      ["access-control-allow-origin", "*"],
+      ["server", "cloudflare"],
+      ["cf-cache-status", "DYNAMIC"],
+      [
+        "report-to",
+        "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
+      ],
+      ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
+      ["cf-ray", "{hex:16}-XXX"]
+    ],
+    "preflight": [
+      ["connection", "keep-alive"],
+      ["access-control-allow-headers", "X-Requested-With, Content-Type, Authorization, Date"],
+      ["access-control-allow-methods", "GET, HEAD, POST, PUT, DELETE, OPTIONS"],
+      ["access-control-allow-origin", "*"],
+      ["access-control-expose-headers", "Synapse-Trace-Id, Server"],
+      ["server", "cloudflare"],
+      ["cf-cache-status", "DYNAMIC"],
+      [
+        "report-to",
+        "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
+      ],
+      ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
+      ["cf-ray", "{hex:16}-XXX"]
+    ]
+  }
+}

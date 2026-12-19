@@ -52,6 +52,12 @@ import {
   NotConnected
 } from '../error'
 import { parseJsonRpcErrorToBeaconError } from '../error-wire-mapping'
+import {
+  BEACON_REQUEST_ACK_PROPERTY,
+  BEACON_REQUEST_ACK_VERSION,
+  parseCorrelatedAcknowledgement,
+  supportsCorrelatedAcknowledgements
+} from '../request-ack'
 import { WalletConnectStorageOwner } from './WalletConnectStorageOwner'
 import { classifyRequestFailure } from './request-failure'
 
@@ -159,6 +165,8 @@ interface PendingRequest {
   // Set when the request is handed to signClient.request. Before that, nothing reached the
   // wallet, so a caller that gives up can still stop the request from being sent.
   sent?: boolean
+  // Set when the request carries a correlated ACK reference. See request-ack.ts.
+  acknowledgement?: { token: string; chainId: string; received: boolean }
 }
 
 type ChannelOpeningListener = (
@@ -951,8 +959,11 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
         session.sessionProperties
       )
     } else {
-      const accounts = this.getTezosNamespace(session.namespaces).accounts
-      const addressOrPbk = accounts[0].split(':', 3)[2]
+      const [firstAccount] = this.getTezosNamespace(session.namespaces).accounts
+      if (!firstAccount) {
+        throw new InvalidSession('Tezos account not found in namespaces or sessionProperties')
+      }
+      const addressOrPbk = firstAccount.split(':', 3)[2]
 
       if (isPublicKeySC(addressOrPbk)) {
         publicKey = addressOrPbk
@@ -1049,23 +1060,106 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
     return { signClient, topic: session.topic, chainId: `${TEZOS_PLACEHOLDER}:${network}`, address }
   }
 
+  private acceptsAcknowledgements(): boolean {
+    return Boolean(
+      this.session &&
+      supportsCorrelatedAcknowledgements(
+        this.session.sessionProperties,
+        this.session.namespaces[TEZOS_PLACEHOLDER]?.events ?? []
+      )
+    )
+  }
+
+  /** Add a correlated ACK reference when the session accepted the convention. */
+  private async withAcknowledgement(
+    request: PendingRequest,
+    chainId: string,
+    params: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    if (!this.acceptsAcknowledgements()) {
+      return params
+    }
+    const token = await generateGUID()
+    if (!this.ownsRequest(request)) {
+      throw new Error('Request no longer pending')
+    }
+    request.acknowledgement = { token, chainId, received: false }
+
+    return { ...params, beaconRequest: { version: 1, id: request.id, token } }
+  }
+
+  /** A request prepared with an ACK reference is sent only while the session still accepts it. */
+  private canSend(request: PendingRequest): boolean {
+    return this.ownsRequest(request) && (!request.acknowledgement || this.acceptsAcknowledgements())
+  }
+
+  /** Deliver a correlated wallet ACK once, for the sent request it names. */
+  private handleRequestAcknowledgement({
+    topic,
+    params
+  }: SignClientTypes.EventArguments['session_event']): void {
+    if (
+      this.session?.topic !== topic ||
+      this.closingSession?.topic === topic ||
+      params.event.name !== PermissionScopeEvents.REQUEST_ACKNOWLEDGED ||
+      !this.acceptsAcknowledgements()
+    ) {
+      return
+    }
+    const acknowledgement = parseCorrelatedAcknowledgement(params.event.data)
+    const request = acknowledgement && this.pendingRequests.get(acknowledgement.id)
+    const expected = request?.acknowledgement
+    if (
+      !acknowledgement ||
+      !request ||
+      !expected ||
+      !request.sent ||
+      request.topic !== topic ||
+      this.detachedRequests.has(request.id) ||
+      expected.received ||
+      expected.token !== acknowledgement.token ||
+      expected.chainId !== params.chainId
+    ) {
+      return
+    }
+    expected.received = true
+    const listeners = [...this.activeListeners.values()]
+    this.serializeMessage(topic, { type: BeaconMessageType.Acknowledge, id: request.id })
+      .then(async (serialized) => {
+        // The request can settle or be cancelled while the ACK is serialized.
+        if (this.ownsRequest(request) && !this.detachedRequests.has(request.id)) {
+          await Promise.all(listeners.map(async (listener) => listener(serialized)))
+        }
+      })
+      .catch((error: unknown) =>
+        reportDiagnostic({
+          level: 'warn',
+          service: 'WalletConnectCommunicationClient',
+          method: 'request acknowledgement',
+          args: [getErrorDiagnostic(error)]
+        })
+      )
+  }
+
   public async signPayload(message: SignPayloadRequest): Promise<void> {
     return this.runRequest(message.id, async (request) => {
       const { signClient, topic, chainId, address } = await this.prepareRequest(
         request,
         PermissionScopeMethods.SIGN
       )
-      if (!this.ownsRequest(request)) {
+      const params = await this.withAcknowledgement(request, chainId, {
+        account: address,
+        payload: message.payload
+      })
+      // Mark the request as sent before SignClient.request: the wallet may ACK synchronously.
+      if (!this.canSend(request)) {
         throw new Error('Request no longer pending')
       }
       request.sent = true
       const response = await signClient.request<{ signature: string }>({
         topic,
         chainId,
-        request: {
-          method: PermissionScopeMethods.SIGN,
-          params: { account: address, payload: message.payload }
-        }
+        request: { method: PermissionScopeMethods.SIGN, params }
       })
       const result: SignPayloadResponseInput = {
         id: message.id,
@@ -1084,7 +1178,11 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
         request,
         PermissionScopeMethods.OPERATION_REQUEST
       )
-      if (!this.ownsRequest(request)) {
+      const params = await this.withAcknowledgement(request, chainId, {
+        account: address,
+        operations: message.operationDetails
+      })
+      if (!this.canSend(request)) {
         throw new Error('Request no longer pending')
       }
       request.sent = true
@@ -1095,10 +1193,7 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
       }>({
         topic,
         chainId,
-        request: {
-          method: PermissionScopeMethods.OPERATION_REQUEST,
-          params: { account: address, operations: message.operationDetails }
-        }
+        request: { method: PermissionScopeMethods.OPERATION_REQUEST, params }
       })
       const result: OperationResponseInput = {
         id: message.id,
@@ -1258,7 +1353,8 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
         [TEZOS_PLACEHOLDER]: this.permissionScopeParamsToNamespaces(optionalPermissionScopeParams)
       },
       sessionProperties: {
-        [BEACON_SDK_VERSION]: SDK_VERSION
+        [BEACON_SDK_VERSION]: SDK_VERSION,
+        [BEACON_REQUEST_ACK_PROPERTY]: BEACON_REQUEST_ACK_VERSION
       }
     }
 
@@ -1547,10 +1643,12 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
     relayer.on('relayer_error', onRelayerError)
     disposers.push(() => relayer.off('relayer_error', onRelayerError))
 
-    on('session_event', () => {
-      // Legacy requestAcknowledged events have no required Beacon request ID.
-      // Ignore them, including their unrelated outer event IDs. Public request
-      // deadlines stay active; correlated ACKs require negotiated wallet support.
+    on('session_event', (event) => {
+      // Legacy requestAcknowledged events carry no dApp request ID and stay ignored, including
+      // their unrelated outer event IDs. Only a negotiated session can correlate an ACK.
+      if (isCurrent()) {
+        this.handleRequestAcknowledgement(event)
+      }
     })
 
     on('session_update', (event) => {
@@ -2041,7 +2139,10 @@ export class WalletConnectCommunicationClient extends CommunicationClient {
         optionalNamespaces: {
           [TEZOS_PLACEHOLDER]: this.permissionScopeParamsToNamespaces(optional)
         },
-        sessionProperties: { [BEACON_SDK_VERSION]: SDK_VERSION },
+        sessionProperties: {
+          [BEACON_SDK_VERSION]: SDK_VERSION,
+          [BEACON_REQUEST_ACK_PROPERTY]: BEACON_REQUEST_ACK_VERSION
+        },
         pairingTopic
       }),
       WALLETCONNECT_CONNECT_TIMEOUT_MS,

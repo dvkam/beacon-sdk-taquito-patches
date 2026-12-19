@@ -18,6 +18,9 @@ export enum MatrixRoomStatus {
 // Retain a small recent history; event delivery uses the complete incoming sync batch.
 const RETAINED_MESSAGE_LIMIT = 100
 
+/** First occurrence of each value, in order. Linear, unlike `filter` with `indexOf`. */
+const uniqueStrings = (values: string[]): string[] => Array.from(new Set(values))
+
 export class MatrixRoom {
   /**
    * Reconstruct rooms from a sync response
@@ -83,9 +86,7 @@ export class MatrixRoom {
     return new MatrixRoom(
       newState.id,
       newState.status,
-      [...previousState.members, ...newState.members].filter(
-        (member, index, array) => array.indexOf(member) === index
-      ),
+      uniqueStrings([...previousState.members, ...newState.members]),
       [...previousState.messages, ...newState.messages].slice(-RETAINED_MESSAGE_LIMIT),
       newState.invitations
     )
@@ -131,10 +132,11 @@ export class MatrixRoom {
 
     const rejectedTargets: string[] = []
     const invitations = Array.from(memberEventsByTarget.entries()).flatMap(([target, events]) => {
-      if (events.length === 0) {
+      const [firstEvent] = events
+      if (firstEvent === undefined) {
         return []
       }
-      const firstSender = events[0].sender
+      const firstSender = firstEvent.sender
       const allValidInviteFromSameSender =
         typeof firstSender === 'string' &&
         firstSender.length > 0 &&
@@ -175,11 +177,11 @@ export class MatrixRoom {
    * @param events
    */
   private static getMembersFromEvents(events: MatrixStateEvent[]): string[] {
-    return MatrixRoom.getUniqueEvents(
-      events.filter((event) => isCreateEvent(event) || isJoinEvent(event))
+    return uniqueStrings(
+      MatrixRoom.getUniqueEvents(
+        events.filter((event) => isCreateEvent(event) || isJoinEvent(event))
+      ).map((event) => event.sender)
     )
-      .map((event) => event.sender)
-      .filter((member, index, array) => array.indexOf(member) === index)
   }
 
   /**
@@ -199,19 +201,20 @@ export class MatrixRoom {
    * @param events
    */
   private static getUniqueEvents(events: MatrixStateEvent[]): MatrixStateEvent[] {
-    const eventIds: Record<string, number> = {}
+    // A Set, not an object: `in` on `{}` also matched ids such as `constructor`.
+    const eventIds = new Set<string>()
     const uniqueEvents: MatrixStateEvent[] = []
 
-    events.forEach((event: MatrixStateEvent, index: number) => {
+    for (const event of events) {
       const eventId = event.event_id
-      if (eventId === undefined || !(eventId in eventIds)) {
+      if (eventId === undefined || !eventIds.has(eventId)) {
         if (eventId !== undefined) {
-          eventIds[eventId] = index
+          eventIds.add(eventId)
         }
 
         uniqueEvents.push(event)
       }
-    })
+    }
 
     return uniqueEvents
   }

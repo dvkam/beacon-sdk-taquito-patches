@@ -235,14 +235,23 @@ describe('PostMessageTransport public availability probe', () => {
     vi.doUnmock('@ecadlabs/beacon-core')
   })
 
-  it('preserves the weaker availability policy and removes its exact listener after pong', async () => {
+  it('requires same-window same-origin pong and removes its exact listener after pong', async () => {
     const { PostMessageTransport, listeners, discovery, windowRef } = await loadTransport()
     const available = PostMessageTransport.isAvailable()
     const probe = listeners[1]
     if (!probe) {
       throw new Error('Expected availability to register its public listener')
     }
-    probe({ source: {}, origin: 'https://other.example', data: { payload: 'pong' } })
+    probe({ source: {}, origin: windowRef.location.origin, data: { payload: 'pong' } })
+    probe({ source: windowRef, origin: 'https://other.example', data: { payload: 'pong' } })
+    probe({ source: windowRef, data: { payload: 'pong' } })
+    expect(windowRef.removeEventListener).not.toHaveBeenCalled()
+
+    probe({
+      source: windowRef,
+      origin: windowRef.location.origin,
+      data: { payload: 'pong' }
+    })
 
     await expect(available).resolves.toBe(true)
     expect(windowRef.removeEventListener).toHaveBeenCalledTimes(1)
@@ -278,7 +287,11 @@ describe('PostMessageTransport public availability probe', () => {
     await Promise.resolve()
     expect(settled).toBe(false)
     expect(windowRef.removeEventListener).not.toHaveBeenCalled()
-    probe({ data: { payload: 'pong' } })
+    probe({
+      source: windowRef,
+      origin: windowRef.location.origin,
+      data: { payload: 'pong' }
+    })
     await expect(available).resolves.toBe(true)
   })
 })
