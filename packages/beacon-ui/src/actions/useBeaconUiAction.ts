@@ -72,6 +72,7 @@ interface CustomButtonProps extends NativeButtonProps {
 interface LinkProps {
   'data-beacon-action': string
   onClick(event: MouseEvent): void
+  onAuxClick(event: MouseEvent): void
 }
 
 interface ElementKinds {
@@ -79,13 +80,16 @@ interface ElementKinds {
   button: NativeButtonProps
   /** Any other element: gets role, tab stop and Enter/Space handling. */
   custom: CustomButtonProps
-  /** An `<a href>`: plain clicks dispatch; modified clicks keep browser behaviour. */
+  /**
+   * An `<a href>`: plain clicks dispatch; modified clicks keep browser behaviour. While the
+   * control is disabled, every click and middle click is cancelled.
+   */
   link: LinkProps
 }
 
 /**
- * Bind a control to an action. The returned props are the only DOM handlers the control gets,
- * and each of them only dispatches `action`.
+ * Bind a control to an action. The returned props are the only DOM handlers the control gets.
+ * They dispatch `action`, and otherwise only cancel the browser's default handling.
  */
 export const useBeaconUiAction = <K extends keyof ElementKinds>(
   kind: K,
@@ -120,9 +124,21 @@ export const useBeaconUiAction = <K extends keyof ElementKinds>(
     link: () => ({
       'data-beacon-action': dataAttr,
       onClick: (event: MouseEvent) => {
+        // A disabled link must not fall back to the browser's own navigation either.
+        if (!enabled) {
+          event.preventDefault()
+
+          return
+        }
         const modified =
           event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
         if (!modified && dispatchBeaconUiAction(action)) {
+          event.preventDefault()
+        }
+      },
+      // A middle click fires auxclick, not click, and opens the link in a new tab.
+      onAuxClick: (event: MouseEvent) => {
+        if (!enabled) {
           event.preventDefault()
         }
       }
