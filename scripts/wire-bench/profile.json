@@ -69,7 +69,7 @@
         "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
       ],
       ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
-      ["cf-ray", "{hex:16}-VIE"]
+      ["cf-ray", "{hex:16}-XXX"]
     ],
     "info": [
       ["content-type", "application/json; charset=utf-8"],
@@ -83,7 +83,7 @@
         "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
       ],
       ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
-      ["cf-ray", "{hex:16}-VIE"]
+      ["cf-ray", "{hex:16}-XXX"]
     ],
     "preflight": [
       ["connection", "keep-alive"],
@@ -98,7 +98,7 @@
         "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s={random:156}\"}]}"
       ],
       ["nel", "{\"report_to\":\"cf-nel\",\"success_fraction\":0.0,\"max_age\":604800}"],
-      ["cf-ray", "{hex:16}-VIE"]
+      ["cf-ray", "{hex:16}-XXX"]
     ]
   }
 }
