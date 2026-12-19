@@ -57,6 +57,19 @@ export class P2PTransport<
       ),
       new PeerManager<K>(storage, storageKey)
     )
+    // After a mid-session deactivation the client refuses to start until a reload, so the
+    // transport stops and reports NOT_CONNECTED instead of reconnecting.
+    this.client.onAccountDeactivated?.(async () => {
+      this.connectionGeneration = Symbol('P2P connection')
+      this.cancelConnection?.()
+      this.cancelConnection = undefined
+      const relayServer = this.relayServer
+      try {
+        await this.client.stop()
+      } finally {
+        await this.updateConnectionStatus({ status: TransportStatus.NOT_CONNECTED, relayServer })
+      }
+    })
   }
 
   public static async isAvailable(): Promise<boolean> {

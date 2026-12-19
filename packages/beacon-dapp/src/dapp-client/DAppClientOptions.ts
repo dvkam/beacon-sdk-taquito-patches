@@ -201,8 +201,9 @@ export interface DAppClientOptions {
    * broadcast, proof-of-event and V3 blockchain requests have no dApp deadline: Beacon has no
    * way to cancel a request at the wallet, so a timed-out request can still be approved there,
    * and retrying it can submit an operation twice. Mobile wallets often only receive a request
-   * once the app is opened, and WalletConnect acknowledges cannot be matched to a Beacon request,
-   * so a deadline over WalletConnect covers the whole approval.
+   * once the app is opened. Over WalletConnect, a wallet acknowledge removes the deadline only
+   * when the wallet accepted correlated ACKs for the session (this SDK's wallet adapter does);
+   * otherwise the deadline covers the whole approval.
    *
    * Without a deadline, a request to a wallet that never answers stays pending: indefinitely over
    * P2P and postMessage, and over WalletConnect until WalletConnect's own request expiry of five
