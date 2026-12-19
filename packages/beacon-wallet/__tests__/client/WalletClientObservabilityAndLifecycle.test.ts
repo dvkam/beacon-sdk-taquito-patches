@@ -851,6 +851,38 @@ describe('WalletClient observability, pending requests, changeAccount, and lifec
       ).rejects.toThrow(/unknown-sender-id|peer/i)
     })
 
+    it('keeps other dApps permissions for the same account when one dApp changes account', async () => {
+      const { wallet, storage } = await createWallet()
+      await wallet.addPeer(makePeer({ senderId: 'dapp-sender-1', publicKey: 'peer-pk-1' }), false)
+      await storage.set(StorageKey.APP_METADATA_LIST, [
+        { senderId: 'dapp-sender-1', name: 'DApp One' }
+      ])
+      const shared = { accountIdentifier: 'shared-account', address: 'tz1-shared', network }
+      await storage.set(StorageKey.PERMISSION_LIST, [
+        {
+          ...shared,
+          senderId: 'dapp-sender-1',
+          appMetadata: { senderId: 'dapp-sender-1', name: 'DApp One' }
+        },
+        {
+          ...shared,
+          senderId: 'dapp-sender-2',
+          appMetadata: { senderId: 'dapp-sender-2', name: 'DApp Two' }
+        }
+      ] as never)
+
+      await wallet.changeAccount('dapp-sender-1', {
+        publicKey: validEdpkAlt,
+        network,
+        scopes: [PermissionScope.SIGN]
+      })
+
+      const permissions = await wallet.getPermissions()
+      expect(permissions.map((p) => p.senderId).sort()).toEqual(['dapp-sender-1', 'dapp-sender-2'])
+      expect(permissions.find((p) => p.senderId === 'dapp-sender-2')).toMatchObject(shared)
+      expect(permissions.find((p) => p.senderId === 'dapp-sender-1')?.publicKey).toBe(validEdpkAlt)
+    })
+
     it('updates stored PermissionInfo when AppMetadata exists and sends serialized ChangeAccountRequest over transport.send', async () => {
       const { wallet, storage, transport } = await createWallet()
       const peer = makePeer({ senderId: 'dapp-sender-1', publicKey: 'peer-pk-1' })

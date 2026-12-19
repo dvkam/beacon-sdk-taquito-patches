@@ -58,6 +58,7 @@ vi.mock('@ecadlabs/beacon-core', async (importOriginal) => {
         getPermissions: vi.fn().mockResolvedValue([]),
         getPermission: vi.fn(),
         removePermissions: vi.fn(),
+        removePermissionsWhere: vi.fn(),
         removePermission: vi.fn(),
         removeAllPermissions: vi.fn()
       }

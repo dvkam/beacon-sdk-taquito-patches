@@ -1166,14 +1166,12 @@ export class WalletClient extends Client {
         }
       }
     }
-    // Remove all permissions with origin of the specified peer
-    const permissionsToRemove = permissions.filter((permission) =>
+    // Remove the permissions granted to these peers. Other dApps may hold a permission for the
+    // same account identifier, so the match is on the sender, not on the account.
+    const isRemoved = (permission: PermissionInfo) =>
       peerIdsToRemove.includes(permission.appMetadata.senderId)
-    )
-    const permissionIdentifiersToRemove = permissionsToRemove.map(
-      (permissionInfo) => permissionInfo.accountIdentifier
-    )
-    await this.permissionManager.removePermissions(permissionIdentifiersToRemove)
+    const removedCount = permissions.filter(isRemoved).length
+    await this.permissionManager.removePermissionsWhere(isRemoved)
 
     const uniqueSenderIds = Array.from(new Set(peerIdsToRemove))
     if (uniqueSenderIds.length > 0) {
@@ -1190,7 +1188,7 @@ export class WalletClient extends Client {
         }
       }
       for (const remainingPermission of permissions) {
-        if (!permissionIdentifiersToRemove.includes(remainingPermission.accountIdentifier)) {
+        if (!isRemoved(remainingPermission)) {
           activeSenderIds.add(remainingPermission.senderId)
           activeSenderIds.add(remainingPermission.appMetadata.senderId)
         }
@@ -1202,7 +1200,7 @@ export class WalletClient extends Client {
       }
     }
 
-    if (permissionIdentifiersToRemove.length > 0) {
+    if (removedCount > 0) {
       await this.emitPermissionsUpdated()
     }
   }
@@ -1658,15 +1656,10 @@ export class WalletClient extends Client {
     if (!appMetadata) {
       return
     }
-    const permissions = await this.permissionManager.getPermissions()
-    const existingForSender = permissions.filter(
+    // Only this dApp's rows: another dApp may hold a permission for the same account identifier.
+    await this.permissionManager.removePermissionsWhere(
       (p) => p.senderId === peerSenderId || p.appMetadata.senderId === peerSenderId
     )
-    if (existingForSender.length > 0) {
-      await this.permissionManager.removePermissions(
-        existingForSender.map((p) => p.accountIdentifier)
-      )
-    }
 
     const permission: PermissionInfo = {
       accountIdentifier: await getAccountIdentifier(address, account.network),
