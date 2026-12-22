@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useLayoutEffect,
   useRef,
@@ -8,9 +9,10 @@ import {
 } from 'react'
 import {
   actionKey,
-  dispatchBeaconUiAction,
   registerBeaconUiAction,
-  type BeaconUiAction
+  runBeaconUiRegistration,
+  type BeaconUiAction,
+  type BeaconUiRegistration
 } from './registry'
 
 /**
@@ -26,35 +28,57 @@ interface ActionOptions {
   label?: string
 }
 
+interface BeaconUiHandler {
+  /** The `enabled` option, and false inside a closed {@link BeaconUiSurfaceOpen}. */
+  enabled: boolean
+  /**
+   * Run this component's own registration, whatever else on the page registered the same action.
+   * DOM handlers call this and not `dispatchBeaconUiAction`: with two copies of beacon-ui on a
+   * page, the latest registration can belong to another alert or toast. Pass an action to replace
+   * the registered parameters, as a drag does. Returns false when the action is disabled.
+   */
+  dispatchOwnAction(this: void, action?: BeaconUiAction): boolean
+}
+
 /**
  * Register what `action` does while the calling component is mounted. Use directly for input
- * that has no single element, such as Tab inside the alert. Returns whether the action is
- * enabled: the `enabled` option, and false inside a closed {@link BeaconUiSurfaceOpen}.
+ * that has no single element, such as Tab inside the alert.
  */
 export const useBeaconUiHandler = (
   action: BeaconUiAction,
   run: (action: BeaconUiAction) => unknown,
   options: ActionOptions = {}
-): boolean => {
+): BeaconUiHandler => {
   const { label } = options
   const enabled = useContext(BeaconUiSurfaceOpen) && (options.enabled ?? true)
   const latest = useRef({ action, run })
   useLayoutEffect(() => {
     latest.current = { action, run }
   })
+  const own = useRef<BeaconUiRegistration | undefined>(undefined)
   const key = actionKey(action)
-  useLayoutEffect(
-    () =>
-      registerBeaconUiAction({
-        action: latest.current.action,
-        label,
-        enabled,
-        run: (dispatched) => latest.current.run(dispatched)
-      }),
-    [key, label, enabled]
+  useLayoutEffect(() => {
+    const registration: BeaconUiRegistration = {
+      action: latest.current.action,
+      label,
+      enabled,
+      run: (dispatched) => latest.current.run(dispatched)
+    }
+    own.current = registration
+    const unregister = registerBeaconUiAction(registration)
+
+    return () => {
+      own.current = undefined
+      unregister()
+    }
+  }, [key, label, enabled])
+  const dispatchOwnAction = useCallback(
+    (dispatched: BeaconUiAction = latest.current.action) =>
+      runBeaconUiRegistration(own.current, dispatched),
+    []
   )
 
-  return enabled
+  return { enabled, dispatchOwnAction }
 }
 
 interface NativeButtonProps {
@@ -81,7 +105,7 @@ interface ElementKinds {
   /** Any other element: gets role, tab stop and Enter/Space handling. */
   custom: CustomButtonProps
   /**
-   * An `<a href>`: plain clicks dispatch; modified clicks keep browser behaviour. While the
+   * An `<a href>`: plain clicks run the action; modified clicks keep browser behaviour. While the
    * control is disabled, every click and middle click is cancelled.
    */
   link: LinkProps
@@ -89,7 +113,8 @@ interface ElementKinds {
 
 /**
  * Bind a control to an action. The returned props are the only DOM handlers the control gets.
- * They dispatch `action`, and otherwise only cancel the browser's default handling.
+ * They run this control's own registration, and otherwise only cancel the browser's default
+ * handling.
  */
 export const useBeaconUiAction = <K extends keyof ElementKinds>(
   kind: K,
@@ -97,13 +122,13 @@ export const useBeaconUiAction = <K extends keyof ElementKinds>(
   run: (action: BeaconUiAction) => unknown,
   options: ActionOptions = {}
 ): ElementKinds[K] => {
-  const enabled = useBeaconUiHandler(action, run, options)
+  const { enabled, dispatchOwnAction } = useBeaconUiHandler(action, run, options)
   const dataAttr = actionKey(action)
   const kinds: { [P in keyof ElementKinds]: () => ElementKinds[P] } = {
     button: () => ({
       'data-beacon-action': dataAttr,
       onClick: () => {
-        dispatchBeaconUiAction(action)
+        dispatchOwnAction()
       }
     }),
     custom: () => ({
@@ -112,12 +137,12 @@ export const useBeaconUiAction = <K extends keyof ElementKinds>(
       tabIndex: enabled ? 0 : -1,
       'aria-disabled': enabled ? undefined : 'true',
       onClick: () => {
-        dispatchBeaconUiAction(action)
+        dispatchOwnAction()
       },
       onKeyDown: (event: KeyboardEvent) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          dispatchBeaconUiAction(action)
+          dispatchOwnAction()
         }
       }
     }),
@@ -132,7 +157,7 @@ export const useBeaconUiAction = <K extends keyof ElementKinds>(
         }
         const modified =
           event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
-        if (!modified && dispatchBeaconUiAction(action)) {
+        if (!modified && dispatchOwnAction()) {
           event.preventDefault()
         }
       },

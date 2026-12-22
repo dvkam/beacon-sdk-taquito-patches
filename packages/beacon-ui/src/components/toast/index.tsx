@@ -101,7 +101,7 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
 
   const isMobile = isMobileOS(window)
 
-  useBeaconUiHandler(
+  const move = useBeaconUiHandler(
     { type: 'toast/move', x: 0, y: 0 },
     (dispatched) => {
       if (dispatched.type === 'toast/move') {
@@ -110,7 +110,7 @@ export const Toast: React.FC<ToastProps> = (props: ToastProps) => {
     },
     { enabled: props.open && !isMobile }
   )
-  const dragProps = useDrag(props.open, [x, y], !isMobile)
+  const dragProps = useDrag(move.dispatchOwnAction, props.open, [x, y], !isMobile)
 
   useEffect(() => {
     if (!isRequestSentToast) {

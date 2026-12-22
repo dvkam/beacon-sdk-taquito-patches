@@ -3,8 +3,9 @@ import { runUICallback } from '../utils/callback'
 /**
  * Everything a person can do in the Beacon alert and toast, as data.
  *
- * DOM handlers call {@link dispatchBeaconUiAction} with one of these and nothing else, so a
- * host app, an assistive tool or test that dispatches the same action runs the same code path.
+ * Each control registers one of these with the function that performs it. A DOM event runs the
+ * registration of its own control; {@link dispatchBeaconUiAction} finds a registration by action
+ * and runs it the same way, so a host app, an assistive tool or a test takes the same code path.
  */
 export type BeaconUiAction =
   | { type: 'alert/close' }
@@ -86,7 +87,7 @@ export interface BeaconUiState {
   actions: BeaconUiActionEntry[]
 }
 
-interface Registration {
+export interface BeaconUiRegistration {
   action: BeaconUiAction
   label?: string
   enabled: boolean
@@ -109,7 +110,7 @@ export const actionKey = (action: BeaconUiAction): string => {
 }
 
 interface SharedState {
-  registrations: Map<string, Registration[]>
+  registrations: Map<string, BeaconUiRegistration[]>
   slices: Pick<BeaconUiState, 'alert' | 'toast'>
   listeners: Set<(state: BeaconUiState) => void>
   snapshot?: BeaconUiState
@@ -130,7 +131,7 @@ const shared = (): SharedState => {
   return host[STATE_SYMBOL]
 }
 
-const current = (key: string): Registration | undefined => {
+const current = (key: string): BeaconUiRegistration | undefined => {
   const stack = shared().registrations.get(key)
 
   return stack?.[stack.length - 1]
@@ -183,10 +184,11 @@ const notify = (): void => {
 }
 
 /**
- * Register what an action does while its control is on screen. The latest registration for an
- * action key wins; the returned function removes it.
+ * Register what an action does while its control is on screen. For
+ * {@link dispatchBeaconUiAction} the latest registration for an action key wins; the returned
+ * function removes it.
  */
-export const registerBeaconUiAction = (registration: Registration): (() => void) => {
+export const registerBeaconUiAction = (registration: BeaconUiRegistration): (() => void) => {
   const { registrations } = shared()
   const key = actionKey(registration.action)
   const stack = registrations.get(key) ?? []
@@ -209,21 +211,32 @@ export const registerBeaconUiAction = (registration: Registration): (() => void)
 }
 
 /**
- * Perform a UI action exactly as the matching click or key press would.
- *
- * Returns false, and does nothing, when no enabled control for the action is on screen; a
- * person could not have triggered it either. The action runs synchronously, so browser
- * user-activation (needed to open wallet tabs) carries over from a DOM event.
+ * Run one registration: the shared path of DOM events and {@link dispatchBeaconUiAction}. Returns
+ * false, and does nothing, when the control is disabled or gone.
  */
-export const dispatchBeaconUiAction = (action: BeaconUiAction): boolean => {
-  const registration = current(actionKey(action))
-  if (!registration || !registration.enabled) {
+export const runBeaconUiRegistration = (
+  registration: BeaconUiRegistration | undefined,
+  action: BeaconUiAction
+): boolean => {
+  if (!registration?.enabled) {
     return false
   }
   runUICallback(() => registration.run(action), 'BeaconUi', action.type)
 
   return true
 }
+
+/**
+ * Perform a UI action exactly as the matching click or key press would. When several controls on
+ * the page offer the same action, for example toasts from two copies of beacon-ui, the one that
+ * registered last runs. A click always runs the clicked control.
+ *
+ * Returns false, and does nothing, when no enabled control for the action is on screen; a
+ * person could not have triggered it either. The action runs synchronously, so browser
+ * user-activation (needed to open wallet tabs) carries over from a DOM event.
+ */
+export const dispatchBeaconUiAction = (action: BeaconUiAction): boolean =>
+  runBeaconUiRegistration(current(actionKey(action)), action)
 
 export const publishBeaconUiState = (slice: Partial<Pick<BeaconUiState, 'alert' | 'toast'>>) => {
   const state = shared()

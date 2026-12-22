@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { dispatchBeaconUiAction } from '../../../actions/registry'
+import type { BeaconUiAction } from '../../../actions/registry'
 
 /**
  * Turn mouse drags on the toast into `toast/move` actions. The toast registers the handler, so a
  * drag and `dispatchBeaconUiAction({ type: 'toast/move', x, y })` move it the same way.
  *
+ * @param dispatchOwnAction runs the `toast/move` registration of the toast that is dragged
  * @param resetTrigger changing it ends a drag in progress
  * @param offset the toast's current offset, where the next drag starts from
  * @param enabled false returns no handlers (touch devices)
  */
 export const useDrag = (
+  dispatchOwnAction: (action: BeaconUiAction) => boolean,
   resetTrigger: boolean | undefined,
   offset: [number, number],
   enabled = true
@@ -59,7 +61,7 @@ export const useDrag = (
       if (!drag.isDragging) {
         return
       }
-      dispatchBeaconUiAction({
+      dispatchOwnAction({
         type: 'toast/move',
         x: Math.min(drag.maxX, Math.max(drag.minX, e.clientX - drag.startX)),
         y: Math.min(drag.maxY, Math.max(drag.minY, e.clientY - drag.startY))
@@ -77,7 +79,7 @@ export const useDrag = (
       document.removeEventListener('mousemove', handleMouseMove)
       document.removeEventListener('mouseup', handleMouseUp)
     }
-  }, [resetTrigger])
+  }, [resetTrigger, dispatchOwnAction])
 
   return enabled ? { onMouseDown: handleMouseDown } : {}
 }

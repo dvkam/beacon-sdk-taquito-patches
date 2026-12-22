@@ -7,14 +7,14 @@ import { useBeaconUiHandler } from '../../src/actions/useBeaconUiAction'
 const useDragHarness = (handler: (state: { offset: [number, number] }) => void, open?: boolean) => {
   const [offset, setOffset] = useState<[number, number]>([0, 0])
   useEffect(() => setOffset([0, 0]), [open])
-  useBeaconUiHandler({ type: 'toast/move', x: 0, y: 0 }, (action) => {
+  const move = useBeaconUiHandler({ type: 'toast/move', x: 0, y: 0 }, (action) => {
     if (action.type === 'toast/move') {
       setOffset([action.x, action.y])
       handler({ offset: [action.x, action.y] })
     }
   })
 
-  return useDrag(open, offset)
+  return useDrag(move.dispatchOwnAction, open, offset)
 }
 
 describe('useDrag hook', () => {

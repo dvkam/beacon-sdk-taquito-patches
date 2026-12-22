@@ -29,7 +29,7 @@ if (getBeaconUiState().alert.open) {
 }
 ```
 
-- `dispatchBeaconUiAction(action)` runs the action as the matching click or key press would. It returns `false` and does nothing when no enabled control for the action is on screen.
+- `dispatchBeaconUiAction(action)` runs the action as the matching click or key press would. It returns `false` and does nothing when no enabled control for the action is on screen. When several alerts or toasts on the page offer the same action, for example from two bundled copies of Beacon, the one that registered last runs it. A click or key press always acts on the alert or toast it happens in.
 - `getBeaconUiState()` reports whether the alert or toast is open, the pairing screen, the selected wallet, and every control on screen with its accessible name and whether it is enabled. All callers share one frozen snapshot until the next change.
 - `subscribeBeaconUiState(listener)` calls the listener with a new snapshot after every change and returns an unsubscribe function.
 - `BeaconUiAction` is the union of the 21 action types; `BEACON_UI_ACTION_TYPES` lists them.

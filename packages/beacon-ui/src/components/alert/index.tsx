@@ -6,7 +6,7 @@ import { AlertProps } from '../../ui/common'
 import { useIsMobile } from '../../ui/alert/hooks/useIsMobile'
 import { ButtonIcon } from '../button-icon/button-icon'
 import { ensureDialogFocus, getDialogFocusables, getRootActiveElement } from '../../utils/focus'
-import { dispatchBeaconUiAction, type BeaconUiAction } from '../../actions/registry'
+import type { BeaconUiAction } from '../../actions/registry'
 import {
   BeaconUiSurfaceOpen,
   useBeaconUiAction,
@@ -38,6 +38,11 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
     }
   })
 
+  // Escape and a backdrop click have no control of their own, so the alert registers for them.
+  const close = useBeaconUiHandler({ type: 'alert/close' }, props.onCloseClick, {
+    enabled: props.open,
+    label: aria.closeModal
+  })
   // Focus moves inside the dialog are actions too, so Tab and dispatch share one path.
   const moveFocus = (dispatched: BeaconUiAction) => {
     const modal = modalRef.current
@@ -61,12 +66,16 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
         : (index + step + focusables.length) % focusables.length
     focusables[next].focus()
   }
-  useBeaconUiHandler({ type: 'alert/moveFocus', direction: 'next' }, moveFocus, {
+  const focusNext = useBeaconUiHandler({ type: 'alert/moveFocus', direction: 'next' }, moveFocus, {
     enabled: props.open
   })
-  useBeaconUiHandler({ type: 'alert/moveFocus', direction: 'previous' }, moveFocus, {
-    enabled: props.open
-  })
+  const focusPrevious = useBeaconUiHandler(
+    { type: 'alert/moveFocus', direction: 'previous' },
+    moveFocus,
+    {
+      enabled: props.open
+    }
+  )
   const toggleMore = useBeaconUiAction(
     'custom',
     { type: 'alert/toggleMore' },
@@ -78,16 +87,10 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
   )
 
   const handleModalKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape' && dispatchBeaconUiAction({ type: 'alert/close' })) {
+    if (e.key === 'Escape' && close.dispatchOwnAction()) {
       e.preventDefault()
       e.stopPropagation()
-    } else if (
-      e.key === 'Tab' &&
-      dispatchBeaconUiAction({
-        type: 'alert/moveFocus',
-        direction: e.shiftKey ? 'previous' : 'next'
-      })
-    ) {
+    } else if (e.key === 'Tab' && (e.shiftKey ? focusPrevious : focusNext).dispatchOwnAction()) {
       e.preventDefault()
     }
   }
@@ -98,7 +101,7 @@ const Alert: React.FC<React.PropsWithChildren<AlertProps>> = (props) => {
         className={props.open ? 'alert-wrapper-show' : 'alert-wrapper-hide'}
         onClick={() => {
           if (props.closeOnBackdropClick) {
-            dispatchBeaconUiAction({ type: 'alert/close' })
+            close.dispatchOwnAction()
           }
         }}
       >

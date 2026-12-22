@@ -13,7 +13,7 @@ test('every input handler in the UI packages dispatches a registered action', as
   assert.deepEqual(
     violations(records).map((r) => `${r.file}:${r.line} ${r.event}`),
     [],
-    'route these handlers through dispatchBeaconUiAction()'
+    'route these handlers through dispatchOwnAction()'
   )
   assert.ok(ui(humanInputs(records)).length > 0)
   assert.equal(ui(dispatchedInputs(records)).length, ui(humanInputs(records)).length)
@@ -28,12 +28,13 @@ test('a handler that changes state directly is reported', async () => {
         <div>
           <div role="button" onClick={() => setOpen(!open)} />
           <button onKeyDown={onClose} />
+          <div onClick={() => dispatchBeaconUiAction({ type: 'alert/close' })} />
           <a href="https://example.com">help</a>
         </div>
       )
     }`
   const found = violations(scanFile(file, 'beacon-ui', source)).map((r) => r.event)
-  assert.deepEqual(found, ['onClick', 'onKeyDown', 'href'])
+  assert.deepEqual(found, ['onClick', 'onKeyDown', 'onClick', 'href'])
 })
 
 test('dispatching handlers, bound controls and propagation guards pass', async () => {
@@ -41,8 +42,9 @@ test('dispatching handlers, bound controls and propagation guards pass', async (
   const source = `
     export const Good = () => {
       const bind = useBeaconUiAction('button', { type: 'qr/copy' }, copy)
+      const close = useBeaconUiHandler({ type: 'alert/close' }, onClose)
       return (
-        <div onClick={() => dispatchBeaconUiAction({ type: 'alert/close' })}>
+        <div onClick={() => close.dispatchOwnAction()}>
           <div onClick={(e) => e.stopPropagation()} onAnimationEnd={() => setDone(true)} />
           <button {...bind} />
         </div>

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Inventory of every point where a person (or the environment) can change Beacon UI state,
 // found by walking the TypeScript AST of packages/*/src. Also enforces that DOM handlers in
-// the UI packages only dispatch registered actions (see packages/beacon-ui/src/actions).
+// the UI packages only run their own registered action (see packages/beacon-ui/src/actions).
 //
 //   node scripts/ui-interactions.mjs            table of interaction points
 //   node scripts/ui-interactions.mjs --json     machine-readable records
-//   node scripts/ui-interactions.mjs --check    exit 1 on handlers that bypass dispatch
+//   node scripts/ui-interactions.mjs --check    exit 1 on handlers that do anything else
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,10 +13,13 @@ import ts from 'typescript'
 
 const root = resolve(fileURLToPath(import.meta.url), '../..')
 
-/** Packages whose DOM handlers must go through the action dispatcher. */
+/** Packages whose DOM handlers must run a registered action. */
 export const UI_PACKAGES = ['beacon-ui']
-/** The single function a UI handler may call to change state. */
-export const DISPATCH = 'dispatchBeaconUiAction'
+/**
+ * The single function a UI handler may call to change state. `dispatchBeaconUiAction` is not
+ * allowed: it can reach a control of another beacon-ui copy on the page.
+ */
+export const DISPATCH = 'dispatchOwnAction'
 /** Helpers that only build handler objects which themselves dispatch. */
 export const BINDERS = ['useBeaconUiAction', 'useDrag']
 /** Calls that do not change UI state and may appear next to a dispatch. */
