@@ -89,6 +89,27 @@ describe('two copies of beacon-ui on one page', () => {
     expect(closed).toEqual(['first', 'second'])
   })
 
+  test.each<['first' | 'second', 'first' | 'second']>([
+    ['first', 'second'],
+    ['second', 'first']
+  ])('a dispatch closes the open alert while the %s one fades out', async (fading, open) => {
+    const copies = { first, second }
+    const closed: string[] = []
+    for (const name of ['first', 'second'] as const) {
+      copies[name].openAlert({ title: name, closeButtonCallback: () => closed.push(name) })
+      await settle()
+    }
+
+    fireEvent.click(
+      control(surface('beacon-alert', fading), '.button-icon[data-beacon-action="alert/close"]')
+    )
+    await settle()
+    expect(closed).toEqual([fading])
+
+    expect(copies[open].dispatchBeaconUiAction({ type: 'alert/close' })).toBe(true)
+    expect(closed).toEqual([fading, open])
+  })
+
   test('Tab moves focus inside the alert it is pressed in', async () => {
     first.openAlert({ title: 'first' })
     await settle()

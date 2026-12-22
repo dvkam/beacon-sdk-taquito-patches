@@ -131,10 +131,12 @@ const shared = (): SharedState => {
   return host[STATE_SYMBOL]
 }
 
+// The latest enabled control. A disabled one, for example on an alert that is fading out, must not
+// hide an enabled one on another surface.
 const current = (key: string): BeaconUiRegistration | undefined => {
-  const stack = shared().registrations.get(key)
+  const newestFirst = [...(shared().registrations.get(key) ?? [])].reverse()
 
-  return stack?.[stack.length - 1]
+  return newestFirst.find(({ enabled }) => enabled) ?? newestFirst[0]
 }
 
 /**
@@ -185,8 +187,8 @@ const notify = (): void => {
 
 /**
  * Register what an action does while its control is on screen. For
- * {@link dispatchBeaconUiAction} the latest registration for an action key wins; the returned
- * function removes it.
+ * {@link dispatchBeaconUiAction} the latest enabled registration for an action key wins; the
+ * returned function removes it.
  */
 export const registerBeaconUiAction = (registration: BeaconUiRegistration): (() => void) => {
   const { registrations } = shared()
@@ -228,8 +230,8 @@ export const runBeaconUiRegistration = (
 
 /**
  * Perform a UI action exactly as the matching click or key press would. When several controls on
- * the page offer the same action, for example toasts from two copies of beacon-ui, the one that
- * registered last runs. A click always runs the clicked control.
+ * the page offer the same action, for example toasts from two copies of beacon-ui, the enabled one
+ * that registered last runs. A click always runs the clicked control.
  *
  * Returns false, and does nothing, when no enabled control for the action is on screen; a
  * person could not have triggered it either. The action runs synchronously, so browser
