@@ -35,6 +35,8 @@ const MAX_RETRY_AFTER_MS = 3_600_000
 // seconds and drop the reply to a longer poll without a reset, so the client would only notice
 // at its own timeout, which adds a 10 second grace.
 const LONG_POLL_TIMEOUT_MS = 55_000
+// The hold to use once something on the way to the relay turns out to end longer polls.
+const SHORT_LONG_POLL_TIMEOUT_MS = 30_000
 const MIN_WAKE_SYNC_AGE_MS = 1000
 
 const getMatrixErrorCode = (error: unknown): string | undefined => {
@@ -134,6 +136,8 @@ export class MatrixClient {
   private pollingRetry:
     { timer: ReturnType<typeof setTimeout>; complete: () => void; wakeable: boolean } | undefined
   private activeSync: ActiveSyncAttempt | undefined
+  private longPollTimeoutMs = LONG_POLL_TIMEOUT_MS
+  private droppedLongPolls = 0
   private cleanupWakeListeners: (() => void) | undefined
   private _isReady: ExposedPromise<void> = this.createReadiness()
   private txnIdLock: Promise<void> = Promise.resolve()
@@ -293,7 +297,7 @@ export class MatrixClient {
             await this.store.update({
               isRunning: true,
               syncToken: pollingResponse.next_batch,
-              pollingTimeout: LONG_POLL_TIMEOUT_MS,
+              pollingTimeout: this.longPollTimeoutMs,
               pollingRetries: 0,
               rooms: MatrixRoom.fromSync(pollingResponse.rooms)
             })
@@ -798,6 +802,35 @@ export class MatrixClient {
   }
 
   /**
+   * Use shorter polls from now on if a proxy ended this /sync because it was held too long.
+   *
+   * Only a /sync that had been held for 30 seconds counts, because a shorter hold does not help
+   * the others. An HTTP error without a Matrix error code comes from a proxy, for example a 504.
+   * A dropped connection can also mean that the device slept or changed network, so it takes two
+   * of them without a fully held poll in between. A relay outage mistaken for such a proxy costs
+   * extra requests, nothing else.
+   */
+  private async shortenCutLongPoll(error: unknown, heldMs: number): Promise<void> {
+    // A failed fetch rejects with a named error. For an HTTP error MatrixHttpClient throws the
+    // response body, which has no name.
+    const errorName = (error as { name?: unknown } | null | undefined)?.name
+    if (
+      this.longPollTimeoutMs === SHORT_LONG_POLL_TIMEOUT_MS ||
+      heldMs < SHORT_LONG_POLL_TIMEOUT_MS ||
+      getMatrixErrorCode(error) !== undefined ||
+      // stop() or this client's own timeout, not the proxy.
+      errorName === 'AbortError'
+    ) {
+      return
+    }
+    if (errorName !== undefined && ++this.droppedLongPolls < 2) {
+      return
+    }
+    this.longPollTimeoutMs = SHORT_LONG_POLL_TIMEOUT_MS
+    await this.store.update({ pollingTimeout: SHORT_LONG_POLL_TIMEOUT_MS })
+  }
+
+  /**
    * Get state from server
    */
   private async sync(canAbortOnWake = false): Promise<MatrixSyncResponse> {
@@ -812,11 +845,16 @@ export class MatrixClient {
       }
       this.activeSync = syncAttempt
       try {
-        return await this.eventService.sync(accessToken, {
+        const response = await this.eventService.sync(accessToken, {
           pollingTimeout: this.store.get('pollingTimeout'),
           syncToken: this.store.get('syncToken'),
           signal: syncAttempt.controller.signal
         })
+        if (Date.now() - syncAttempt.startedAt >= LONG_POLL_TIMEOUT_MS) {
+          this.droppedLongPolls = 0
+        }
+
+        return response
       } catch (error) {
         if (syncAttempt.abortedByWake) {
           throw WAKE_REFRESH_SENTINEL
@@ -827,6 +865,7 @@ export class MatrixClient {
             errcode: 'M_UNKNOWN_TOKEN'
           })
         }
+        await this.shortenCutLongPoll(error, Date.now() - syncAttempt.startedAt)
         throw error
       } finally {
         if (this.activeSync === syncAttempt) {

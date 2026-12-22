@@ -40,6 +40,98 @@ describe('Matrix long poll', () => {
     expect(syncs[1]?.searchParams.get('timeout')).toBe('55000')
   })
 
+  describe('something between the client and the relay ends a held /sync', () => {
+    // How many ms into a held poll it ends, and with what; undefined lets the relay answer in time.
+    type Cut = { afterMs: number; end: () => Response } | undefined
+
+    const gatewayTimeout = () => new Response('<h1>504 Gateway Time-out</h1>', { status: 504 })
+    const droppedConnection = () => {
+      throw new TypeError('Failed to fetch')
+    }
+
+    const pollFor = async (idleMs: number, cut: (poll: number, timeout: number) => Cut) => {
+      const timeouts: number[] = []
+      const health: unknown[] = []
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = new URL(String(input))
+        if (url.pathname.endsWith('/login')) {
+          return Response.json({ user_id: '@user:relay.example', access_token: 'token' })
+        }
+        const timeout = Number(url.searchParams.get('timeout') ?? 0)
+        if (!timeout) {
+          return Response.json({ next_batch: 'batch' })
+        }
+        const ending = cut(timeouts.push(timeout), timeout)
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, ending?.afterMs ?? timeout)
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer)
+              reject(init.signal?.reason)
+            },
+            { once: true }
+          )
+        })
+
+        return ending ? ending.end() : Response.json({ next_batch: 'batch' })
+      })
+      const client = MatrixClient.create({
+        baseUrl: 'https://relay.example',
+        storage: new LocalStorage()
+      })
+      client.onHealthTransition((event) => {
+        health.push(event)
+      })
+      await client.start({ id: 'user', password: 'password', deviceId: 'device' })
+      await vi.advanceTimersByTimeAsync(idleMs)
+      await client.stop()
+
+      return { timeouts, health }
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it.each([
+      { name: 'answers 504', end: gatewayTimeout, longPolls: [55_000] },
+      { name: 'closes the connection', end: droppedConnection, longPolls: [55_000, 55_000] }
+    ])(
+      'goes back to 30-second polls behind a proxy that $name after 50 s',
+      async ({ end, longPolls }) => {
+        const { timeouts, health } = await pollFor(300_000, (_poll, timeout) =>
+          timeout > 50_000 ? { afterMs: 50_000, end } : undefined
+        )
+
+        expect(timeouts.slice(0, longPolls.length)).toEqual(longPolls)
+        expect(new Set(timeouts.slice(longPolls.length))).toEqual(new Set([30_000]))
+        expect(health).toEqual([])
+      }
+    )
+
+    it('keeps 55-second polls after an outage, a relay error or single lost connections', async () => {
+      const relayError = () =>
+        Response.json({ errcode: 'M_UNKNOWN', error: 'Internal server error' }, { status: 500 })
+      const cuts: Record<number, Cut> = {
+        1: { afterMs: 10_000, end: gatewayTimeout },
+        2: { afterMs: 40_000, end: relayError },
+        3: { afterMs: 40_000, end: droppedConnection },
+        // Poll 4 is held for the full 55 seconds, so poll 5 counts as a first loss again.
+        5: { afterMs: 40_000, end: droppedConnection }
+      }
+      const { timeouts } = await pollFor(300_000, (poll) => cuts[poll])
+
+      expect(timeouts.length).toBeGreaterThan(6)
+      expect(new Set(timeouts)).toEqual(new Set([55_000]))
+    })
+  })
+
   describe('access token refused on a send while a /sync is held', () => {
     const room = '!room:relay.example'
 
