@@ -7,7 +7,7 @@ This is an add-on package in the ECAD-maintained Beacon SDK line. Most consumers
 ## Package provenance
 
 This package is published from the ECAD-maintained Beacon SDK repository:
-[ecadlabs/beacon-sdk-taquito-patches](https://github.com/ecadlabs/beacon-sdk-taquito-patches)
+[taquito-io/beacon-sdk-taquito-patches](https://github.com/taquito-io/beacon-sdk-taquito-patches)
 
 - Original Beacon lineage: [airgap-it/beacon-sdk](https://github.com/airgap-it/beacon-sdk)
 - External maintenance line ECAD may selectively import from: [trilitech/octez.connect](https://github.com/trilitech/octez.connect)

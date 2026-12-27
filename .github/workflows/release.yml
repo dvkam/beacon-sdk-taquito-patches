@@ -12,7 +12,7 @@ permissions:
 jobs:
   end-to-end:
     name: end-to-end
-    if: github.repository == 'ecadlabs/beacon-sdk-taquito-patches'
+    if: github.repository == 'taquito-io/beacon-sdk-taquito-patches'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Same image and tag as ci.yml; check:versions enforces both.
@@ -44,7 +44,7 @@ jobs:
   publish-packages:
     name: publish-packages
     needs: end-to-end
-    if: github.repository == 'ecadlabs/beacon-sdk-taquito-patches'
+    if: github.repository == 'taquito-io/beacon-sdk-taquito-patches'
     runs-on: ubuntu-latest
     environment: release
     timeout-minutes: 40

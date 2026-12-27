@@ -94,7 +94,7 @@ The `beacon-sdk` simplifies and abstracts communication between dApps and
 wallets over different transport layers.
 
 Developers building more complex smart contract interactions can use
-[Taquito](https://github.com/ecadlabs/taquito) with `BeaconWallet`, which uses
+[Taquito](https://github.com/taquito-io/taquito) with `BeaconWallet`, which uses
 this SDK under the hood and provides higher-level contract interaction helpers.
 
 Besides this TypeScript SDK, there are also native Beacon SDKs for iOS and Android wallets:

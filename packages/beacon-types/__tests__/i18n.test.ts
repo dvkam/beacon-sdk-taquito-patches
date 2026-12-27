@@ -108,7 +108,7 @@ describe('Beacon i18n catalog and error localization', () => {
   it.each(Object.entries(builtInLocales))('uses wallet-facing guidance in %s', (_, catalog) => {
     expect(catalog.dapp.invalidStateBody).not.toMatch(/ACTIVE_ACCOUNT_SET|https?:\/\//)
     expect(catalog.ui.walletConnectErrors['relay-unreachable'].link?.url).toBe(
-      'https://github.com/ecadlabs/beacon-sdk-taquito-patches/blob/taquito-patches/docs/wallet-connection-help.md'
+      'https://github.com/taquito-io/beacon-sdk-taquito-patches/blob/taquito-patches/docs/wallet-connection-help.md'
     )
   })
 

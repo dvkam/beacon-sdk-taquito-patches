@@ -3,7 +3,7 @@
 Please report security-sensitive issues privately through GitHub Security
 Advisories for this repository:
 
-<https://github.com/ecadlabs/beacon-sdk-taquito-patches/security/advisories/new>
+<https://github.com/taquito-io/beacon-sdk-taquito-patches/security/advisories/new>
 
 For non-sensitive defects, use the public issue templates instead.
 
