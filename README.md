@@ -1,32 +1,33 @@
-# Beacon SDK (ECAD-maintained line)
+# Beacon SDK (`taquito-io` maintained line)
 
-> **This repository is the ECAD-maintained Beacon SDK package line.**
+> **This repository is the [`taquito-io`](https://github.com/taquito-io) Beacon SDK package line.**
 >
 > It descends from [airgap-it/beacon-sdk](https://github.com/airgap-it/beacon-sdk),
-> the original upstream Beacon project. ECAD publishes this line under the neutral
-> `@ecadlabs/beacon-*` npm scope and uses it to support Taquito and related
-> integrations.
+> the original upstream Beacon project, and was created and maintained by ECAD Labs
+> before moving to the vendor-neutral `taquito-io` organization. Packages continue
+> to publish under the `@ecadlabs/beacon-*` npm scope to support Taquito and
+> related integrations without disrupting downstream consumers.
+>
+> Companion Matrix relay homeserver patches and Ed25519 auth modules live in
+> [`taquito-io/beacon-synapse`](https://github.com/taquito-io/beacon-synapse) (AGPLv3).
 >
 > We also track [trilitech/octez.connect](https://github.com/trilitech/octez.connect),
-> which continues the same SDK line under the `@tezos-x/*` scope. We may
-> selectively import changes from that line when they fit our needs, while
-> continuing to publish and support `@ecadlabs/beacon-*`.
+> which continues the same SDK line under the `@tezos-x/*` scope. Where fixes are
+> ported from published `octez.connect` releases, provenance is kept explicit in
+> documentation, review notes, and history.
 >
-> Where ECAD ports fixes from published `octez.connect` releases, we aim to keep
-> that provenance explicit in our documentation, review notes, and history.
->
-> A future move to `@tezos-x/*` packages remains possible, but it is not the
-> default assumption for this repository today.
+> A future move to `@tezos-x/octez.connect-*` remains open once it meets the
+> technical, operational, and license-compliance baseline below.
 >
 > ### Current branch and package strategy
 >
-> | Item                 | Role                                                                              |
-> | -------------------- | --------------------------------------------------------------------------------- |
-> | `taquito-patches`    | Main ECAD maintenance branch for the package line.                                |
-> | `fix/*`              | Short-lived ECAD fix branches when a focused patch is easier to stage separately. |
-> | `@ecadlabs/beacon-*` | Public package names published from this repo.                                    |
-> | `trilitech` remote   | External maintenance line we evaluate for import candidates.                      |
-> | `upstream` remote    | Historical AirGap lineage reference.                                              |
+> | Item                 | Role                                                                         |
+> | -------------------- | ---------------------------------------------------------------------------- |
+> | `taquito-patches`    | Main maintenance branch for this package line.                               |
+> | `fix/*`              | Short-lived fix branches when a focused patch is easier to stage separately. |
+> | `@ecadlabs/beacon-*` | Public package names published from this repo.                               |
+> | `trilitech` remote   | External maintenance line evaluated for parity and import candidates.        |
+> | `upstream` remote    | Historical AirGap lineage reference.                                         |
 >
 > ### Release and review posture
 >
@@ -62,25 +63,44 @@ Lower-level packages also published from this repo:
 
 ### How Taquito consumes this
 
-Taquito currently depends on `@ecadlabs/beacon-*` packages directly. This keeps
-the supported Beacon integration under ECAD control while leaving room to
-reassess package sourcing in the future.
+Taquito depends on `@ecadlabs/beacon-*` packages directly. This keeps the
+supported Beacon integration stable and regression-free for downstream dApps
+while leaving room to adopt `@tezos-x/octez.connect-*` once parity is reached.
 
 ### Publishing a new version
 
 1. Apply or merge the desired fix on `taquito-patches`
 2. Set the release version, for example:
-   `npm version 4.8.1-ecad.N --no-git-tag-version && npm run version:sync`
+   `npm version 4.9.0-ecad --no-git-tag-version && npm run version:sync`
 3. If README inputs changed, run `npm run readmes:sync`. Edit the [dApp integration guide](scripts/readme-sections/beacon-dapp.md) at its source. Version-only releases do not need README regeneration.
 4. Refresh the lockfile: `npm install --package-lock-only --ignore-scripts`
-5. Tag and push: `git tag v4.8.1-ecad.N && git push origin taquito-patches --tags`
+5. Tag and push: `git tag v4.9.0-ecad && git push origin taquito-patches --tags`
 6. GitHub Actions publishes the `@ecadlabs/beacon-*` packages to the public npm registry through npm Trusted Publishers
 
-### Reassessing package sourcing
+### Adopting `@tezos-x/octez.connect-*` (Parity Checklist)
 
-If the external maintenance line becomes stable and appropriate for our needs,
-ECAD may choose to consume or adopt a different package line in the future.
-That decision should be made explicitly and separately from routine patch work.
+This repository exists because downstream Taquito dApps cannot regress on
+security, reliability, or accessibility just to swap npm scopes. Taquito will
+gladly evaluate migrating `@taquito/beacon-wallet` to `@tezos-x/octez.connect-*`
+once it meets the baseline already shipped in `4.9.0-ecad` (see the public
+background and roadmap discussions on Tezos Agora:
+[#7217](https://forum.tezosagora.org/t/7217) and
+[#7271/4](https://forum.tezosagora.org/t/7271/4)):
+
+| Requirement                                                                                             | `taquito-io` (`4.9.0-ecad`)                                                                       | `trilitech/octez.connect`                |
+| :------------------------------------------------------------------------------------------------------ | :------------------------------------------------------------------------------------------------ | :--------------------------------------- |
+| Typed request errors & validated error guards ([`docs/request-errors.md`](docs/request-errors.md))      | Shipped                                                                                           | Missing                                  |
+| Deterministic `requestId` / `dispatchStage` event correlation & nullable `ACTIVE_ACCOUNT_SET`           | Shipped                                                                                           | Missing                                  |
+| Plaintext message observation (`subscribeToMessages()`) for diagnostics                                 | Shipped                                                                                           | Missing                                  |
+| Matrix `/sync` mobile wake recovery & bounded disconnect / stale-peer cleanup                           | Shipped                                                                                           | Partial (in progress)                    |
+| WalletConnect v2 per-dApp `projectId` enforcement & origin-rejection diagnostics                        | Shipped                                                                                           | Missing                                  |
+| 7 locales, RTL layout, and WCAG / WAI-ARIA keyboard & focus management                                  | Shipped                                                                                           | Missing                                  |
+| AGPLv3 Section 13 source disclosure for modified Synapse `1.161.0` relays (`beacon-node-1..8.octez.io`) | Reference published ([`taquito-io/beacon-synapse`](https://github.com/taquito-io/beacon-synapse)) | `trilitech/beacon-node` stale (Aug 2025) |
+| Working `SECURITY.md` & GitHub Private Vulnerability Reporting                                          | Shipped                                                                                           | Shipped                                  |
+
+Everything in this repository is MIT-licensed. The `octez.connect` maintainers
+are welcome to port any of this work directly rather than re-implementing it
+from scratch, subject only to standard MIT license attribution.
 
 ---
 
