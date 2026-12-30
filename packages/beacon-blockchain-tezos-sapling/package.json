@@ -3,7 +3,7 @@
   "version": "4.9.0-ecad",
   "description": "Experimental Tezos Sapling support package for the Beacon SDK. The message types are a draft: transfer is the only transaction request, and the shapes may change.",
   "author": "ECAD Labs",
-  "homepage": "https://github.com/ecadlabs/beacon-sdk-taquito-patches",
+  "homepage": "https://github.com/taquito-io/beacon-sdk-taquito-patches",
   "license": "ISC",
   "main": "dist/cjs/index.js",
   "module": "dist/esm/index.js",
@@ -22,13 +22,13 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ecadlabs/beacon-sdk-taquito-patches.git"
+    "url": "git+https://github.com/taquito-io/beacon-sdk-taquito-patches.git"
   },
   "scripts": {
     "tsc": "tsc -p tsconfig.json && tsc -p tsconfig-cjs.json"
   },
   "bugs": {
-    "url": "https://github.com/ecadlabs/beacon-sdk-taquito-patches/issues"
+    "url": "https://github.com/taquito-io/beacon-sdk-taquito-patches/issues"
   },
   "dependencies": {
     "@ecadlabs/beacon-types": "4.9.0-ecad",

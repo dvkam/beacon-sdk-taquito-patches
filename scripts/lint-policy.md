@@ -1,7 +1,7 @@
 # Lint policy
 
-After `npm ci --include=optional`, run `npm run prebuild` and
-`npm run build:packages` before type-aware lint.
+After `npm ci --include=optional`, run `npm run build:packages` before
+type-aware lint.
 
 `npm run lint:new` runs ESLint across every `.ts` and `.tsx` source file under
 `packages/*/src`. Every per-file, per-rule count must stay at or below
@@ -50,4 +50,4 @@ root, never declarations borrowed from sibling packages. Production dependency
 rules remain unchanged. This profile does not impose production style or mock
 restrictions, and syntax parsing does not establish compiler coverage. Test and
 tooling typechecking is tracked in
-[issue #209](https://github.com/ecadlabs/beacon-sdk-taquito-patches/issues/209).
+[issue #209](https://github.com/taquito-io/beacon-sdk-taquito-patches/issues/209).

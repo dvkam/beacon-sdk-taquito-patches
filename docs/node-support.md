@@ -1,7 +1,7 @@
 # Node.js support
 
 The tested Node.js LTS majors are 22, 24 and 26, matching Taquito's
-[merged Node 26 support](https://github.com/ecadlabs/taquito/pull/3504). Node 22 and 24 remain supported during Maintenance LTS.
+[merged Node 26 support](https://github.com/taquito-io/taquito/pull/3504). Node 22 and 24 remain supported during Maintenance LTS.
 Use Node 24 for development, browser tests and release tooling. `.nvmrc` and
 the development container select that version.
 
