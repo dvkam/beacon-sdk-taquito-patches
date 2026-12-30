@@ -12,7 +12,7 @@ const packageDocumentation = {
 const primaryPackages = new Set(['beacon-sdk', 'beacon-dapp', 'beacon-wallet'])
 const addOnPackages = new Set(['beacon-blockchain-tezos', 'beacon-blockchain-tezos-sapling'])
 
-const repoUrl = 'https://github.com/ecadlabs/beacon-sdk-taquito-patches'
+const repoUrl = 'https://github.com/taquito-io/beacon-sdk-taquito-patches'
 const airgapUrl = 'https://github.com/airgap-it/beacon-sdk'
 const octezConnectUrl = 'https://github.com/trilitech/octez.connect'
 
@@ -83,7 +83,7 @@ ${usageNote(dirName)}
 ${installBlock(packageName, dirName)}## Package provenance
 
 This package is published from the ECAD-maintained Beacon SDK repository:
-[ecadlabs/beacon-sdk-taquito-patches](${repoUrl})
+[taquito-io/beacon-sdk-taquito-patches](${repoUrl})
 
 - Original Beacon lineage: [airgap-it/beacon-sdk](${airgapUrl})
 - External maintenance line ECAD may selectively import from: [trilitech/octez.connect](${octezConnectUrl})
