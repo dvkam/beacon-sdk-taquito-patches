@@ -50,4 +50,4 @@ root, never declarations borrowed from sibling packages. Production dependency
 rules remain unchanged. This profile does not impose production style or mock
 restrictions, and syntax parsing does not establish compiler coverage. Test and
 tooling typechecking is tracked in
-[issue #209](https://github.com/ecadlabs/beacon-sdk-taquito-patches/issues/209).
+[issue #209](https://github.com/taquito-io/beacon-sdk-taquito-patches/issues/209).

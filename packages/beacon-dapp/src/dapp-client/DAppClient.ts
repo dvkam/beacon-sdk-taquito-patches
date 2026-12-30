@@ -2367,7 +2367,7 @@ export class DAppClient extends Client {
         method: 'commitActiveAccount',
         args: [
           'Subscribe to account changes with client.subscribeToEvent(BeaconEvent.ACTIVE_ACCOUNT_SET, handler). ' +
-            'https://github.com/ecadlabs/beacon-sdk-taquito-patches/blob/taquito-patches/docs/account-lifecycle.md#subscribe-to-active-account-changes'
+            'https://github.com/taquito-io/beacon-sdk-taquito-patches/blob/taquito-patches/docs/account-lifecycle.md#subscribe-to-active-account-changes'
         ]
       })
     }

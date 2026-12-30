@@ -58,13 +58,19 @@ const createMockSignClient = () => {
     reject: vi.fn().mockResolvedValue(undefined),
     respond: vi.fn().mockResolvedValue(undefined),
     emit: vi.fn().mockResolvedValue(undefined),
-    update: vi.fn().mockResolvedValue({ acknowledged: vi.fn().mockResolvedValue(undefined) }),
+    // Like sign-client: the session has the new namespaces when update() returns.
+    update: vi.fn(async ({ topic, namespaces }: { topic: string; namespaces: unknown }) => {
+      sessions.set(topic, { ...sessions.get(topic), namespaces })
+
+      return { acknowledged: vi.fn().mockResolvedValue(undefined) }
+    }),
     disconnect: vi.fn().mockResolvedValue(undefined),
     core: {
       relayer: {
         transportOpen: vi.fn().mockResolvedValue(undefined),
         transportClose: vi.fn().mockResolvedValue(undefined)
-      }
+      },
+      crypto: { keychain: { has: vi.fn(() => true) } }
     },
     session: {
       getAll: vi.fn(() => [...sessions.values()]),

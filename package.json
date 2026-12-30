@@ -16,10 +16,10 @@
     "dapp"
   ],
   "license": "MIT",
-  "homepage": "https://github.com/ecadlabs/beacon-sdk-taquito-patches",
+  "homepage": "https://github.com/taquito-io/beacon-sdk-taquito-patches",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ecadlabs/beacon-sdk-taquito-patches.git"
+    "url": "https://github.com/taquito-io/beacon-sdk-taquito-patches.git"
   },
   "packageManager": "npm@11.12.1",
   "engines": {
