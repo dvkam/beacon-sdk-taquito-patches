@@ -1653,6 +1653,132 @@ describe('WalletWalletConnectTransport', () => {
     await transport.doClientCleanup()
   })
 
+  describe("session updates and the dApp's answer", () => {
+    const newAddress = 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'
+    const account = { network: NetworkType.MAINNET, address: newAddress }
+    const peerPublicKey = hexPk('d')
+    const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 20))
+
+    const connectDApp = async () => {
+      const transport = await createTransport()
+      await transport.connect()
+      currentSignClient.seedSession('topic-answer', {
+        topic: 'topic-answer',
+        namespaces: {
+          tezos: {
+            accounts: [`tezos:mainnet:${pkh}`],
+            methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+            events: ['accountsChanged']
+          }
+        },
+        peer: { publicKey: peerPublicKey, metadata: { name: 'dApp', url: '', icons: [] } }
+      })
+
+      return transport
+    }
+    // The next update reaches the relay and the dApp answers as `answer()` settles.
+    const answerWith = (answer: () => Promise<void>) => {
+      const update = currentSignClient.update.getMockImplementation()
+      const acknowledged = vi.fn(answer)
+      currentSignClient.update.mockImplementationOnce(async (params) => {
+        await update?.(params)
+
+        return { acknowledged }
+      })
+
+      return acknowledged
+    }
+    const changeAccount = async (transport: WalletWalletConnectTransport) =>
+      transport.send(
+        await serializer.serialize({
+          id: 'change',
+          version: '2',
+          senderId: 'wallet-sender',
+          type: BeaconMessageType.ChangeAccountRequest,
+          walletType: 'implicit',
+          address: pkh,
+          network: { type: NetworkType.MAINNET },
+          scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+        }),
+        new ExtendedWalletConnectPairingRequest(
+          'peer-id',
+          'dApp',
+          peerPublicKey,
+          '2',
+          await getSenderId(peerPublicKey),
+          ''
+        )
+      )
+
+    it('resolves updateSessionAccounts when the dApp accepts the update, not before', async () => {
+      const transport = await connectDApp()
+      const answer = Promise.withResolvers<void>()
+      answerWith(() => answer.promise)
+      const settled = vi.fn()
+
+      const update = transport.updateSessionAccounts('topic-answer', [account])
+      update.then(settled, settled)
+      await tick()
+      expect(currentSignClient.update).toHaveBeenCalledTimes(1)
+      expect(settled).not.toHaveBeenCalled()
+
+      answer.resolve()
+      await expect(update).resolves.toBeUndefined()
+      await transport.doClientCleanup()
+    })
+
+    it('rejects updateSessionAccounts with the reason of a dApp that refuses the update', async () => {
+      const transport = await connectDApp()
+      const reason = { code: 5000, message: 'The dApp refuses this update' }
+      answerWith(() => Promise.reject(reason))
+
+      await expect(transport.updateSessionAccounts('topic-answer', [account])).rejects.toBe(reason)
+      await transport.doClientCleanup()
+    })
+
+    it('does not wait for an answer to an update the relay did not take', async () => {
+      const transport = await connectDApp()
+      const acknowledged = vi.fn(() => new Promise<void>(() => {}))
+      // sign-client restores the namespaces it found and returns normally.
+      currentSignClient.update.mockImplementationOnce(async () => ({ acknowledged }))
+
+      await expect(transport.updateSessionAccounts('topic-answer', [account])).rejects.toThrow(
+        'The relay did not confirm the WalletConnect session update'
+      )
+      expect(acknowledged).not.toHaveBeenCalled()
+      await transport.doClientCleanup()
+    })
+
+    it('sends the next update while an earlier one waits for its answer', async () => {
+      const transport = await connectDApp()
+      answerWith(() => new Promise<void>(() => {}))
+      const settled = vi.fn()
+
+      transport.updateSessionAccounts('topic-answer', [account]).then(settled, settled)
+      await transport.updateSessionAccounts('topic-answer', [
+        { network: NetworkType.MAINNET, address: pkh }
+      ])
+
+      expect(currentSignClient.update).toHaveBeenCalledTimes(2)
+      expect(settled).not.toHaveBeenCalled()
+      await transport.doClientCleanup()
+    })
+
+    it('finishes a ChangeAccountRequest without asking for the answer', async () => {
+      const transport = await connectDApp()
+      // An earlier direct update still waits for its answer.
+      answerWith(() => new Promise<void>(() => {}))
+      void transport.updateSessionAccounts('topic-answer', [account])
+      const acknowledged = answerWith(() => Promise.reject(new Error('never asked for')))
+
+      await expect(changeAccount(transport)).resolves.toBeUndefined()
+
+      expect(currentSignClient.update).toHaveBeenCalledTimes(2)
+      expect(acknowledged).not.toHaveBeenCalled()
+      await transport.doClientCleanup()
+    })
+  })
+
   describe('account changes against the required namespaces', () => {
     // What the Beacon dApp adapter requires: all three methods on its own network.
     const requiredNamespaces = {

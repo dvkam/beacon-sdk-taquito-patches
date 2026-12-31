@@ -61,6 +61,7 @@ const MAX_SEEN_SESSION_REQUESTS = 1000
 const WC_UNSUPPORTED_CHAINS = { code: 5100, message: 'Unsupported chains.' }
 
 type SignClientInstance = Awaited<ReturnType<typeof initWalletConnectSignClient>>
+type UpdateReceipt = Awaited<ReturnType<SignClientInstance['update']>>
 
 export interface WalletConnectAccountEntry {
   network: NetworkType
@@ -709,7 +710,7 @@ export class WalletWalletConnectTransport extends Transport<
     if (!address) {
       throw new Error('ChangeAccountRequest must include an address or publicKey')
     }
-    await this.updateSessionAccounts(
+    await this.publishSessionAccounts(
       topic,
       [
         {
@@ -748,21 +749,37 @@ export class WalletWalletConnectTransport extends Transport<
   }
 
   /**
-   * Sends the accounts of a session to the dApp. Resolves once the relay has the update, which can
-   * be before the dApp has it. Rejects if the relay does not confirm the update or the session ends
-   * first. SignClient may still send an unconfirmed update when its relay connection returns.
+   * Sends the accounts of a session to the dApp and waits for the dApp's answer, as in 4.9.0-ecad.
+   * Rejects if the dApp refuses the update, the relay does not confirm it or the session ends
+   * first. SignClient rejects after five minutes without an answer, also when it lost the answer
+   * or the dApp is offline and applies the update later. `WalletClient.changeAccount` does not
+   * wait for the answer.
    */
-  public updateSessionAccounts(
+  public async updateSessionAccounts(
     topic: string,
     accounts: readonly WalletConnectAccountEntry[],
     scopes?: readonly PermissionScope[]
   ): Promise<void> {
+    const receipt = await this.publishSessionAccounts(topic, accounts, scopes)
+    await receipt.acknowledged()
+  }
+
+  // Resolves once the relay has the update. The queue ends there as well, so a dApp that does not
+  // answer cannot hold back the next update.
+  private publishSessionAccounts(
+    topic: string,
+    accounts: readonly WalletConnectAccountEntry[],
+    scopes?: readonly PermissionScope[]
+  ): Promise<UpdateReceipt> {
     const generation = this.generation
     // One update at a time. When a publish fails, SignClient restores the namespaces it found when
     // that update started, and those can come from another update that failed too.
     const send = () => this.sendSessionAccounts(generation, topic, accounts, scopes)
     const update = this.sessionUpdates.get(topic)?.then(send) ?? send()
-    const settled = update.catch(() => undefined)
+    const settled = update.then(
+      () => undefined,
+      () => undefined
+    )
     this.sessionUpdates.set(topic, settled)
 
     return update.finally(() => {
@@ -777,7 +794,7 @@ export class WalletWalletConnectTransport extends Transport<
     topic: string,
     accounts: readonly WalletConnectAccountEntry[],
     scopes?: readonly PermissionScope[]
-  ): Promise<void> {
+  ): Promise<UpdateReceipt> {
     // The caller stores the account when this resolves, so an ended session must reject.
     const assertSessionOpen = () => {
       if (generation !== this.generation || this.closedTopics.has(topic)) {
@@ -808,10 +825,10 @@ export class WalletWalletConnectTransport extends Transport<
     const getNamespaces = () =>
       signClient.session.getAll().find((entry) => entry.topic === topic)?.namespaces
     const previous = getNamespaces()
-    // Do not wait for acknowledged(). The relay keeps the update for a dApp that is offline, so the
-    // dApp may still apply it after acknowledged() gave up. SignClient also loses an answer that
-    // arrives before update() returns, and acknowledged() then waits five minutes for nothing.
-    await signClient.update({ topic, namespaces })
+    // The receipt is not awaited here. The relay keeps the update for a dApp that is offline, so
+    // the dApp may still apply it after acknowledged() gave up. SignClient also loses an answer
+    // that arrives before update() returns, and acknowledged() then waits five minutes for nothing.
+    const receipt = await signClient.update({ topic, namespaces })
     // update() also returns normally when the relay did not take the message. It then restores the
     // previous namespaces.
     const current = getNamespaces()
@@ -821,6 +838,8 @@ export class WalletWalletConnectTransport extends Transport<
     if (scopes && generation === this.generation && !this.closedTopics.has(topic)) {
       meta.methods = methods
     }
+
+    return receipt
   }
 
   /**
