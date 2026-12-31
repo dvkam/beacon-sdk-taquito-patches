@@ -8,7 +8,10 @@ import json from '@rollup/plugin-json'
 import postcssImport from 'postcss-import'
 
 const extensions = ['.js', '.jsx', '.ts', '.tsx']
-const externalPackages = ['@ecadlabs/beacon-core', '@ecadlabs/beacon-types', 'react', 'react-dom']
+// React stays inside the bundle, as in 4.9.0-ecad. An app that sends every import of react to
+// its own copy (an alias, resolve.dedupe, overrides) may run React 17, which has neither
+// react-dom/client nor useId.
+const externalPackages = ['@ecadlabs/beacon-core', '@ecadlabs/beacon-types']
 const isExternal = (id) => externalPackages.some((pkg) => id === pkg || id.startsWith(`${pkg}/`))
 
 export default [
