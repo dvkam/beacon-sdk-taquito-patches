@@ -1767,7 +1767,9 @@ describe('WalletWalletConnectTransport', () => {
       })
       const getAll = currentSignClient.session.getAll.getMockImplementation()
       currentSignClient.session.getAll.mockImplementationOnce(() => {
-        queueMicrotask(() => transport.disconnect().catch(() => undefined))
+        queueMicrotask(() => {
+          transport.disconnect().catch(() => undefined)
+        })
 
         return getAll?.() ?? []
       })
