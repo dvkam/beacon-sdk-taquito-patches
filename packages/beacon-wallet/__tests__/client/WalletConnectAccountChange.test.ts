@@ -12,6 +12,7 @@ import type { SessionTypes } from '@walletconnect/types'
 import { isConformingNamespaces, isValidNamespaces } from '@walletconnect/utils'
 import { WalletClient } from '../../src/client/WalletClient'
 import { WalletConnectPairingRequiredError } from '../../src/transports/WalletConnectPairingRequiredError'
+import type { WalletWalletConnectTransport } from '../../src/transports/WalletWalletConnectTransport'
 import type { WalletRequestOutputMessage } from '../../src/types/WalletRequestOutputMessage'
 import { WalletConnectCommunicationClient } from '../../../beacon-transport-walletconnect/src/communication-client/WalletConnectCommunicationClient'
 import {
@@ -364,6 +365,62 @@ describe('WalletConnect account change across the wallet and dApp adapters', () 
     const stored = (await wallet.getPermissions()).map((permission) => permission.address)
     expect(stored).not.toContain(await getAddressFromPublicKey(newPublicKey))
     expect(stored).not.toContain(await getAddressFromPublicKey(thirdPublicKey))
+  })
+
+  const walletTransport = () => Reflect.get(wallet, 'wcTransport') as WalletWalletConnectTransport
+  // Disconnects the wallet's transport once, while send() waits for `method` of `owner`.
+  const disconnectDuring = (owner: object, method: string) => {
+    const target = owner as Record<string, (...args: unknown[]) => Promise<unknown>>
+    const original = Reflect.get(target, method) as (...args: unknown[]) => Promise<unknown>
+    vi.spyOn(target, method).mockImplementationOnce(async function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      const result = await original.apply(this, args)
+      await walletTransport().disconnect()
+
+      return result
+    })
+  }
+
+  it.each([
+    ['reads the request', () => Serializer.prototype, 'deserialize'],
+    ['waits for the SignClient', walletTransport, 'ensureSignClient']
+  ])(
+    'stores no account when the transport disconnects while it %s',
+    async (_case, owner, method) => {
+      const permissions = await wallet.getPermissions()
+      disconnectDuring(owner(), method)
+
+      await expect(changeAccountTo(newPublicKey)).rejects.toThrow(
+        'The WalletConnect session ended before the update was sent'
+      )
+
+      expect(walletWire.update).not.toHaveBeenCalled()
+      expect(await wallet.getPermissions()).toEqual(permissions)
+      expect(dapp.getAccounts()[0]).toBe(await getAddressFromPublicKey(oldPublicKey))
+    }
+  )
+
+  it('stores the account when the transport disconnects after the relay has the update', async () => {
+    const newAddress = await getAddressFromPublicKey(newPublicKey)
+    whilePublishing = async () => {
+      await slowRelay()
+      await walletTransport().disconnect()
+    }
+
+    const results = await Promise.allSettled([
+      changeAccountTo(newPublicKey),
+      changeAccountTo(thirdPublicKey)
+    ])
+
+    // The first update went out, so the wallet and the dApp agree on it. The second was not sent.
+    expect(results.map((result) => result.status)).toEqual(['fulfilled', 'rejected'])
+    expect(walletWire.update).toHaveBeenCalledTimes(1)
+    expect(await wallet.getPermissions()).toEqual([
+      expect.objectContaining({ address: newAddress })
+    ])
+    expect(dapp.getAccounts()[0]).toBe(newAddress)
   })
 
   it.each([

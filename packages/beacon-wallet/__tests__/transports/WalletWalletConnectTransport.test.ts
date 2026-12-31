@@ -1574,6 +1574,85 @@ describe('WalletWalletConnectTransport', () => {
     await transport.doClientCleanup()
   })
 
+  it('rejects an account change cancelled before it is sent and ends other messages quietly', async () => {
+    const transport = await createTransport()
+    await transport.connect()
+    const peerPublicKey = hexPk('e')
+    currentSignClient.seedSession('topic-cancelled', {
+      topic: 'topic-cancelled',
+      namespaces: {
+        tezos: {
+          accounts: [`tezos:mainnet:${pkh}`],
+          methods: ['tezos_getAccounts', 'tezos_send', 'tezos_sign'],
+          events: ['accountsChanged']
+        }
+      },
+      peer: { publicKey: peerPublicKey, metadata: { name: 'dApp', url: '', icons: [] } }
+    })
+    const peer = new ExtendedWalletConnectPairingRequest(
+      'peer-id',
+      'dApp',
+      peerPublicKey,
+      '2',
+      await getSenderId(peerPublicKey),
+      ''
+    )
+    const message = { id: 'cancelled', version: '2', senderId: 'wallet-sender' }
+    const changeAccount = await serializer.serialize({
+      ...message,
+      type: BeaconMessageType.ChangeAccountRequest,
+      walletType: 'implicit',
+      address: 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6',
+      network: { type: NetworkType.MAINNET },
+      scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+    })
+    const disconnect = await serializer.serialize({
+      ...message,
+      type: BeaconMessageType.Disconnect
+    })
+
+    for (const cancelDuring of ['deserialize', 'init']) {
+      for (const [serialized, type] of [
+        [changeAccount, BeaconMessageType.ChangeAccountRequest],
+        [disconnect, BeaconMessageType.Disconnect]
+      ] as const) {
+        const cancel = async <T>(result: T): Promise<T> => {
+          await transport.disconnect()
+
+          return result
+        }
+        if (cancelDuring === 'deserialize') {
+          const deserialize = Serializer.prototype.deserialize
+          vi.spyOn(Serializer.prototype, 'deserialize').mockImplementationOnce(function (
+            this: Serializer,
+            encoded
+          ) {
+            return deserialize.call(this, encoded).then(cancel)
+          })
+        } else {
+          // A transport that has not loaded its SignClient yet.
+          await transport.doClientCleanup()
+          vi.mocked(initWalletConnectSignClient).mockImplementationOnce(() =>
+            cancel(currentSignClient as never)
+          )
+        }
+
+        const sent = transport.send(serialized, peer)
+
+        if (type === BeaconMessageType.ChangeAccountRequest) {
+          await expect(sent).rejects.toThrow(
+            'The WalletConnect session ended before the update was sent'
+          )
+        } else {
+          await expect(sent).resolves.toBeUndefined()
+        }
+      }
+    }
+    expect(currentSignClient.update).not.toHaveBeenCalled()
+    expect(currentSignClient.disconnect).not.toHaveBeenCalled()
+    await transport.doClientCleanup()
+  })
+
   describe('account changes against the required namespaces', () => {
     // What the Beacon dApp adapter requires: all three methods on its own network.
     const requiredNamespaces = {

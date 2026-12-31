@@ -578,17 +578,30 @@ export class WalletWalletConnectTransport extends Transport<
   ): Promise<void> {
     const generation = this.generation
     const deserialized = await this.serializer.deserialize(serializedMessage)
-    if (
-      generation !== this.generation ||
-      !isRecord(deserialized) ||
-      typeof deserialized.type !== 'string'
-    ) {
+    if (!isRecord(deserialized) || typeof deserialized.type !== 'string') {
+      return
+    }
+
+    // WalletClient stores the account when an account change resolves, so one that is cancelled
+    // before it is sent must reject. Other messages end quietly.
+    const cancelled = () => {
+      if (generation === this.generation) {
+        return false
+      }
+      if (deserialized.type === BeaconMessageType.ChangeAccountRequest) {
+        throw new Error('The WalletConnect session ended before the update was sent')
+      }
+
+      return true
+    }
+
+    if (cancelled()) {
       return
     }
 
     const signClient = await this.ensureSignClient()
 
-    if (generation !== this.generation) {
+    if (cancelled()) {
       return
     }
 
