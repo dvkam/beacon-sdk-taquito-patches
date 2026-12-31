@@ -61,7 +61,11 @@ const MAX_SEEN_SESSION_REQUESTS = 1000
 const WC_UNSUPPORTED_CHAINS = { code: 5100, message: 'Unsupported chains.' }
 
 type SignClientInstance = Awaited<ReturnType<typeof initWalletConnectSignClient>>
-type UpdateReceipt = Awaited<ReturnType<SignClientInstance['update']>>
+
+/** An update that the relay has. `answer` settles with the dApp's answer, if the caller asked. */
+interface PublishedUpdate {
+  answer?: Promise<void>
+}
 
 export interface WalletConnectAccountEntry {
   network: NetworkType
@@ -774,17 +778,17 @@ export class WalletWalletConnectTransport extends Transport<
   /**
    * Sends the accounts of a session to the dApp and waits for the dApp's answer, as in 4.9.0-ecad.
    * Rejects if the dApp refuses the update, the relay does not confirm it or the session ends
-   * first. SignClient rejects after five minutes without an answer, also when it lost the answer
-   * or the dApp is offline and applies the update later. `WalletClient.changeAccount` does not
-   * wait for the answer.
+   * before the update is sent. SignClient rejects after five minutes without an answer, also when
+   * it lost the answer or the dApp is offline and applies the update later.
+   * `WalletClient.changeAccount` does not wait for the answer.
    */
   public async updateSessionAccounts(
     topic: string,
     accounts: readonly WalletConnectAccountEntry[],
     scopes?: readonly PermissionScope[]
   ): Promise<void> {
-    const receipt = await this.publishSessionAccounts(topic, accounts, scopes)
-    await receipt.acknowledged()
+    const { answer } = await this.publishSessionAccounts(topic, accounts, scopes, true)
+    await answer
   }
 
   // Resolves once the relay has the update. The queue ends there as well, so a dApp that does not
@@ -792,12 +796,13 @@ export class WalletWalletConnectTransport extends Transport<
   private publishSessionAccounts(
     topic: string,
     accounts: readonly WalletConnectAccountEntry[],
-    scopes?: readonly PermissionScope[]
-  ): Promise<UpdateReceipt> {
+    scopes?: readonly PermissionScope[],
+    waitForAnswer = false
+  ): Promise<PublishedUpdate> {
     const generation = this.generation
     // One update at a time. When a publish fails, SignClient restores the namespaces it found when
     // that update started, and those can come from another update that failed too.
-    const send = () => this.sendSessionAccounts(generation, topic, accounts, scopes)
+    const send = () => this.sendSessionAccounts(generation, topic, accounts, scopes, waitForAnswer)
     const update = this.sessionUpdates.get(topic)?.then(send) ?? send()
     const settled = update.then(
       () => undefined,
@@ -816,8 +821,9 @@ export class WalletWalletConnectTransport extends Transport<
     generation: number,
     topic: string,
     accounts: readonly WalletConnectAccountEntry[],
-    scopes?: readonly PermissionScope[]
-  ): Promise<UpdateReceipt> {
+    scopes: readonly PermissionScope[] | undefined,
+    waitForAnswer: boolean
+  ): Promise<PublishedUpdate> {
     // The caller stores the account when this resolves, so an ended session must reject.
     const assertSessionOpen = () => {
       if (generation !== this.generation || this.closedTopics.has(topic)) {
@@ -850,9 +856,8 @@ export class WalletWalletConnectTransport extends Transport<
     const getNamespaces = () =>
       signClient.session.getAll().find((entry) => entry.topic === topic)?.namespaces
     const previous = getNamespaces()
-    // The receipt is not awaited here. The relay keeps the update for a dApp that is offline, so
-    // the dApp may still apply it after acknowledged() gave up. SignClient also loses an answer
-    // that arrives before update() returns, and acknowledged() then waits five minutes for nothing.
+    // The answer is not awaited here. The relay keeps the update for a dApp that is offline, so
+    // the dApp may still apply it after acknowledged() gave up.
     const receipt = await signClient.update({ topic, namespaces })
     // update() also returns normally when the relay did not take the message. It then restores the
     // previous namespaces.
@@ -864,7 +869,15 @@ export class WalletWalletConnectTransport extends Transport<
       meta.methods = methods
     }
 
-    return receipt
+    if (!waitForAnswer) {
+      return {}
+    }
+    // SignClient drops an answer that arrives before acknowledged() is called, and the wait then
+    // ends in a timeout after five minutes. So call it here, before any other await.
+    const answer = receipt.acknowledged()
+    answer.catch(() => undefined)
+
+    return { answer }
   }
 
   /**

@@ -1710,6 +1710,41 @@ describe('WalletWalletConnectTransport', () => {
         )
       )
 
+    it('starts listening for an answer as soon as update returns', async () => {
+      const transport = await connectDApp()
+      const answer = Promise.withResolvers<void>()
+      let listening = false
+      const update = currentSignClient.update.getMockImplementation()
+      currentSignClient.update.mockImplementationOnce((params) => {
+        const receipt = Promise.resolve(update?.(params)).then(() => ({
+          acknowledged: vi.fn(() => {
+            listening = true
+
+            return answer.promise
+          })
+        }))
+        receipt
+          .then(() =>
+            queueMicrotask(() => {
+              if (listening) {
+                answer.resolve()
+              }
+            })
+          )
+          .catch((error) => answer.reject(error))
+
+        return receipt
+      })
+      const done = vi.fn()
+      transport.updateSessionAccounts('topic-answer', [account]).then(
+        () => done(undefined),
+        (error) => done(error)
+      )
+      await tick()
+      expect(done).toHaveBeenCalledWith(undefined)
+      await transport.doClientCleanup()
+    })
+
     it('rejects a public-key-only change cancelled during address derivation', async () => {
       const transport = await connectDApp()
       const peer = new ExtendedWalletConnectPairingRequest(
