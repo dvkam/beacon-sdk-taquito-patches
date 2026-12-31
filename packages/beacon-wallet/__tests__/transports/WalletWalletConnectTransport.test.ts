@@ -1710,6 +1710,37 @@ describe('WalletWalletConnectTransport', () => {
         )
       )
 
+    it('rejects a public-key-only change cancelled during address derivation', async () => {
+      const transport = await connectDApp()
+      const peer = new ExtendedWalletConnectPairingRequest(
+        'peer-id',
+        'dApp',
+        peerPublicKey,
+        '2',
+        await getSenderId(peerPublicKey),
+        ''
+      )
+      const message = await serializer.serialize({
+        id: 'key-only',
+        version: '2',
+        senderId: 'wallet-sender',
+        type: BeaconMessageType.ChangeAccountRequest,
+        walletType: 'implicit',
+        publicKey: pk,
+        network: { type: NetworkType.MAINNET },
+        scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+      })
+      const getAll = currentSignClient.session.getAll.getMockImplementation()
+      currentSignClient.session.getAll.mockImplementationOnce(() => {
+        queueMicrotask(() => transport.disconnect().catch(() => undefined))
+
+        return getAll?.() ?? []
+      })
+      await expect(transport.send(message, peer)).rejects.toThrow('session ended')
+      expect(currentSignClient.update).not.toHaveBeenCalled()
+      await transport.doClientCleanup()
+    })
+
     it('resolves updateSessionAccounts when the dApp accepts the update, not before', async () => {
       const transport = await connectDApp()
       const answer = Promise.withResolvers<void>()

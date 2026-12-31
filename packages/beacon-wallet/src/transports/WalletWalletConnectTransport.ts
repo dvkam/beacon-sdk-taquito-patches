@@ -723,9 +723,13 @@ export class WalletWalletConnectTransport extends Transport<
     if (!topic) {
       throw new Error('No active WalletConnect session for peer')
     }
+    const generation = this.generation
     const address =
       changeReq.address ??
       (changeReq.publicKey ? await getAddressFromPublicKey(changeReq.publicKey) : undefined)
+    if (generation !== this.generation) {
+      throw new Error('The WalletConnect session ended before the update was sent')
+    }
     if (!address) {
       throw new Error('ChangeAccountRequest must include an address or publicKey')
     }
