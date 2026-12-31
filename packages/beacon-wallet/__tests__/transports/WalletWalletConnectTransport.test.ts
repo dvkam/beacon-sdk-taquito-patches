@@ -1779,6 +1779,83 @@ describe('WalletWalletConnectTransport', () => {
     })
   })
 
+  it.each([
+    {
+      proposal: 'required one method and offered no other',
+      requiredNamespaces: {
+        tezos: { chains: ['tezos:mainnet'], methods: ['tezos_getAccounts'], events: [] }
+      },
+      held: ['tezos_getAccounts'],
+      expected: ['tezos_getAccounts']
+    },
+    {
+      proposal: 'offered the other methods as optional',
+      requiredNamespaces: {
+        tezos: { chains: ['tezos:mainnet'], methods: ['tezos_getAccounts'], events: [] }
+      },
+      optionalNamespaces: {
+        tezos: { chains: ['tezos:mainnet'], methods: ['tezos_send', 'tezos_sign'], events: [] }
+      },
+      held: ['tezos_getAccounts', 'tezos_sign'],
+      expected: ['tezos_getAccounts', 'tezos_send', 'tezos_sign']
+    },
+    {
+      proposal: 'is not on record',
+      held: ['tezos_getAccounts', 'tezos_sign'],
+      expected: ['tezos_getAccounts', 'tezos_sign']
+    }
+  ])(
+    'keeps an account change to the methods of a dApp whose proposal $proposal',
+    async ({ requiredNamespaces, optionalNamespaces, held, expected }) => {
+      const transport = await createTransport()
+      await transport.connect()
+      const peerPublicKey = hexPk('c')
+      currentSignClient.seedSession('topic-methods', {
+        topic: 'topic-methods',
+        namespaces: {
+          tezos: { accounts: [`tezos:mainnet:${pkh}`], methods: held, events: ['accountsChanged'] }
+        },
+        ...(requiredNamespaces ? { requiredNamespaces } : {}),
+        ...(optionalNamespaces ? { optionalNamespaces } : {}),
+        peer: { publicKey: peerPublicKey, metadata: { name: 'dApp', url: '', icons: [] } }
+      })
+
+      // The wallet grants every scope with the new account.
+      await transport.send(
+        await serializer.serialize({
+          id: 'change-methods',
+          version: '2',
+          senderId: 'wallet-sender',
+          type: BeaconMessageType.ChangeAccountRequest,
+          walletType: 'implicit',
+          address: 'tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6',
+          network: { type: NetworkType.MAINNET },
+          scopes: [PermissionScope.OPERATION_REQUEST, PermissionScope.SIGN]
+        }),
+        new ExtendedWalletConnectPairingRequest(
+          'peer-id',
+          'dApp',
+          peerPublicKey,
+          '2',
+          await getSenderId(peerPublicKey),
+          ''
+        )
+      )
+
+      expect(currentSignClient.update).toHaveBeenCalledWith({
+        topic: 'topic-methods',
+        namespaces: {
+          tezos: {
+            accounts: ['tezos:mainnet:tz1aSkwEot3L2kmUvcoxzjMomb9mvBNuzFK6'],
+            methods: expected,
+            events: ['accountsChanged']
+          }
+        }
+      })
+      await transport.doClientCleanup()
+    }
+  )
+
   describe('account changes against the required namespaces', () => {
     // What the Beacon dApp adapter requires: all three methods on its own network.
     const requiredNamespaces = {

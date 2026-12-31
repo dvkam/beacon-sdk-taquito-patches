@@ -219,6 +219,25 @@ const getGrantedMethods = (scopes: readonly PermissionScope[]): string[] => {
   return granted
 }
 
+/**
+ * The methods of a session after an account change with these scopes: what the dApp proposed,
+ * limited to what the grant covers, as in the approval. A session without a record of its
+ * proposal keeps to the methods it has.
+ */
+const getUpdatedMethods = (
+  session: SessionTypes.Struct | undefined,
+  current: readonly string[],
+  scopes: readonly PermissionScope[]
+): string[] => {
+  const proposed = uniqueStrings([
+    ...(session?.requiredNamespaces?.[TEZOS_NAMESPACE]?.methods ?? []),
+    ...(session?.optionalNamespaces?.[TEZOS_NAMESPACE]?.methods ?? [])
+  ])
+  const granted = new Set(getGrantedMethods(scopes))
+
+  return (proposed.length > 0 ? proposed : current).filter((method) => granted.has(method))
+}
+
 const ungrantedMethods = (pending: PendingProposal, granted: ReadonlySet<string>): string[] =>
   (pending.requiredTezos?.methods ?? []).filter((method) => !granted.has(method))
 
@@ -807,7 +826,9 @@ export class WalletWalletConnectTransport extends Transport<
     const meta = await this.getOrBuildSessionMeta(signClient, topic)
     assertSessionOpen()
     const formattedAccounts = formatNamespaceAccounts(accounts, meta.hasBeaconSdkVersion)
-    const methods = scopes ? getGrantedMethods(scopes) : meta.methods
+    const methods = scopes
+      ? getUpdatedMethods(signClient.session.get(topic), meta.methods, scopes)
+      : meta.methods
     const namespaces = {
       [TEZOS_NAMESPACE]: {
         accounts: formattedAccounts,
